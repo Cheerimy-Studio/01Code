@@ -1,7 +1,5 @@
-//! 统一事件模型 — WebChannel v1 信封 → 01 UI 事件映射
+//! 统一事件模型 — 内置 Agent 桥 / 模拟器 → 01 UI 事件
 #![allow(dead_code)]
-
-use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -28,6 +26,19 @@ pub struct Diff {
     pub added: Vec<String>,
 }
 
+/// 最近一次模型请求的上下文：总量来自网关输入 usage，分类为本地 token 估算。
+#[derive(Clone, Debug, Default)]
+pub struct CtxUsage {
+    pub used: f32,
+    pub limit: f32,
+    pub messages: f32,
+    pub tools: f32,
+    pub skills: f32,
+    pub system: f32,
+    /// 本次请求的缓存输入 token / 输入 token（百分比）；None 表示未上报或分母为 0。
+    pub cache_hit: Option<f32>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     /// 客户端本地新建会话
@@ -45,12 +56,24 @@ pub enum Event {
         sid: String,
         text: String,
     },
-    /// 流式结束(模拟器)
+    /// 推理内容的流式增量（DeepSeek 的 reasoning_content、GLM 的 reasoning 等），
+    /// 与正文分开累计，在正文上方的折叠块里展示。
+    MessageReasoning {
+        sid: String,
+        text: String,
+    },
+    /// 流式结束
     MessageEnd {
         sid: String,
     },
-    /// 以最终文本替换打开的流(WebChannel assistant_final)
+    /// 以最终文本替换打开的流(单次返回)
     MessageFinal {
+        sid: String,
+        text: String,
+    },
+    /// 修正已经流式显示的助手消息：文本协议工具调用解析后，用它把原始 JSON/标签替换成正文。
+    /// `text` 为空时移除该条消息。
+    MessageReplace {
         sid: String,
         text: String,
     },
@@ -59,12 +82,24 @@ pub enum Event {
         call: String,
         tool: String,
         meta: String,
+        /// 展开后展示的完整参数
+        detail: String,
+    },
+    /// 长任务的实时输出（目前用于命令终端）：执行过程中不断追加到工具详情里，
+    /// UI 侧就能像终端一样边跑边看，而不必等进程退出。
+    ToolOutput {
+        sid: String,
+        call: String,
+        /// 本次新增的输出片段（stdout/stderr 已按到达顺序合并）
+        chunk: String,
     },
     ToolResult {
         sid: String,
         call: String,
         ok: bool,
         meta: String,
+        /// 展开后展示的工具输出/错误
+        detail: String,
         diff: Option<Diff>,
     },
     StateChange {
@@ -73,171 +108,36 @@ pub enum Event {
     },
     CtxUsage {
         sid: String,
-        used: f32,
-        limit: f32,
+        info: CtxUsage,
+    },
+    /// 上下文接近上限时自动压缩：把较早的工具输出折叠成一行摘要。
+    /// `dropped` 是折叠掉的工具结果条数，`freed` 是估算省下的 token。
+    ContextCompacted {
+        sid: String,
+        dropped: usize,
+        freed: u64,
     },
     SessionDone {
         sid: String,
         cost: String,
         ms: u64,
     },
-    /// WebChannel approval_request
+    /// 整个回合是否仍在执行（工具之间等待模型时也保持忙碌）
+    TurnState {
+        sid: String,
+        busy: bool,
+    },
     ApprovalRequest {
         sid: String,
         request_id: String,
         action: String,
         reason: String,
     },
-    /// pairing_result ok:保存 access_token
-    Paired {
-        token: String,
-    },
-    /// 系统级状态(连接失败 / 网关 error 事件)
+    /// 系统级状态(模型错误 / 网络错误 / 审批拒绝等)
     Sys {
         sid: String,
         text: String,
     },
-}
-
-impl Event {
-    /// WebChannel v1 信封 → 事件
-    pub fn from_webchannel(v: &Value, auto_call: u64) -> Option<Event> {
-        let typ = v.get("type").and_then(Value::as_str)?;
-        let sid = v
-            .get("session_id")
-            .and_then(Value::as_str)
-            .unwrap_or("default")
-            .to_string();
-        let request_id = v
-            .get("request_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let p = v.get("payload").cloned().unwrap_or(Value::Null);
-        let summary = |val: &Value, max: usize| -> String {
-            match val {
-                Value::String(s) => {
-                    let t: String = s.chars().take(max).collect();
-                    t
-                }
-                Value::Object(o) => {
-                    let mut parts = Vec::new();
-                    for (k, val) in o.iter().take(3) {
-                        let raw = match val {
-                            Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        };
-                        let short: String = raw.chars().take(48).collect();
-                        parts.push(format!("{}={}", k, short));
-                    }
-                    parts.join(" ")
-                }
-                Value::Null => String::new(),
-                other => {
-                    let t = other.to_string();
-                    t.chars().take(max).collect()
-                }
-            }
-        };
-        match typ {
-            "pairing_result" => {
-                let ok = p.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                if ok {
-                    let token = p
-                        .get("access_token")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    Some(Event::Paired { token })
-                } else {
-                    Some(Event::Sys {
-                        sid,
-                        text: "配对失败:网关拒绝了本次配对".into(),
-                    })
-                }
-            }
-            "assistant_chunk" => {
-                let content = p
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                Some(Event::MessageDelta { sid, text: content })
-            }
-            "assistant_final" => {
-                let content = p
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                Some(Event::MessageFinal { sid, text: content })
-            }
-            "tool_call" => {
-                let name = p
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let args = p.get("arguments").cloned().unwrap_or(Value::Null);
-                let meta = summary(&args, 96);
-                let call = if request_id.is_empty() {
-                    format!("auto-{}", auto_call)
-                } else {
-                    request_id
-                };
-                Some(Event::ToolCall {
-                    sid,
-                    call,
-                    tool: name,
-                    meta,
-                })
-            }
-            "tool_result" => {
-                let ok = p.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                let meta = if ok {
-                    let r = p.get("result").cloned().unwrap_or(Value::Null);
-                    summary(&r, 96)
-                } else {
-                    let e = p.get("error").and_then(Value::as_str).unwrap_or("执行失败");
-                    format!("失败:{}", e)
-                };
-                Some(Event::ToolResult {
-                    sid,
-                    call: request_id,
-                    ok,
-                    meta,
-                    diff: None,
-                })
-            }
-            "approval_request" => {
-                let action = p
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let reason = p
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                Some(Event::ApprovalRequest {
-                    sid,
-                    request_id: request_id,
-                    action,
-                    reason,
-                })
-            }
-            "error" => {
-                let msg = p
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("未知错误");
-                Some(Event::Sys {
-                    sid,
-                    text: format!("网关错误:{}", msg),
-                })
-            }
-            _ => None,
-        }
-    }
+    /// 系统凭据失效，需要重新网页登录
+    AuthExpired,
 }

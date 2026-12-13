@@ -1,6 +1,7 @@
 # build artifacts
 apps/client/target/
 # local runtime logs & screenshots
+.shots/
 *.log
 apps/client/shots/
 # downloaded binaries (not part of source)
@@ -8,3 +9,11 @@ downloads/
 
 # release artifacts
 dist/
+# assistant workspace data (local session notes, not source)
+.workbuddy/
+
+# FAI 独立服务端（01Code 不用，包内也不发）
+apps/client/fai/capy2api.exe
+
+# 运行时按本机账户渲染，不入库（示例见 capy.yml.example）
+apps/client/fai/plugins/capy.yml

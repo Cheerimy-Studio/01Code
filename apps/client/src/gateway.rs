@@ -1,20 +1,29 @@
 use serde_json::{json, Value};
 use std::sync::OnceLock;
-pub const CLIENT: &str = "01Code/0.0.1";
+pub const CLIENT: &str = "01Code/0.0.2";
+fn build(proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
+    let mut b = reqwest::blocking::Client::builder()
+        // 慢网络/移动网络下 30s 容易在首包前超时；连接与总超时分开设置
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(60))
+        .user_agent(CLIENT)
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(p) = proxy {
+        if let Ok(px) = reqwest::Proxy::all(p) {
+            b = b.proxy(px);
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
 pub fn http() -> Result<reqwest::blocking::Client, String> {
+    // ClashCore 选了「全部出口」时网关也走代理；这种配置会变，不能进缓存
+    if let Some(p) = crate::clash::gateway_proxy() {
+        return build(Some(&p));
+    }
     // 复用连接池：登录轮询与账户/模型/用量同步共享 TLS 连接，避免每次重新握手
     static C: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
-    C.get_or_init(|| {
-        // 慢网络/移动网络下 30s 容易在首包前超时；连接与总超时分开设置
-        reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .timeout(std::time::Duration::from_secs(60))
-            .user_agent(CLIENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string())
-    })
-    .clone()
+    C.get_or_init(|| build(None)).clone()
 }
 pub fn base(input: &str) -> Result<String, String> {
     let u = reqwest::Url::parse(input.trim()).map_err(|_| "请输入有效的网关地址")?;
@@ -61,12 +70,14 @@ pub fn forget(base: &str) -> Result<(), String> {
     }
 }
 pub fn get(base: &str, key: &str, path: &str) -> Result<Value, String> {
-    let r = http()?
+    let mut req = http()?
         .get(format!("{base}{path}"))
         .bearer_auth(key)
-        .header("X-01Code-Client", CLIENT)
-        .send()
-        .map_err(|e| e.to_string())?;
+        .header("X-01Code-Client", CLIENT);
+    for (name, value) in crate::attest::sign_headers(base, "GET", path, &[]) {
+        req = req.header(name, value);
+    }
+    let r = req.send().map_err(|e| e.to_string())?;
     if r.status() == 401 {
         return Err("登录已失效，请重新绑定".into());
     }

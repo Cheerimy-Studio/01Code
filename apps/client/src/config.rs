@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
-/// 思考强度等级 → NullClaw 的 reasoning_effort
+/// 思考强度等级 → 模型接口的 reasoning_effort
 pub fn thinking_effort(level: u64) -> &'static str {
     match level {
         0 => "minimal",
@@ -19,10 +19,17 @@ pub fn thinking_label(level: u64) -> &'static str {
         _ => "最高",
     }
 }
-pub fn data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("CODING01_HOME") {
-        return p.into();
-    }
+/// 系统提示词风格：0=标准协议版，1=模拟协议版。
+/// 模拟协议版把工具调用包装成沙盒里的动作标签（`<game_action>`），
+/// 降低强对齐网页端模型对「工具/文件操作」的拒答率。
+pub fn prompt_mode() -> u8 {
+    read()["prompt_mode"]
+        .as_u64()
+        .map(|v| v.min(1) as u8)
+        .unwrap_or(0)
+}
+/// 系统级数据目录：软件目录不可写（例如装在 Program Files）时的兜底。
+fn system_data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("APPDATA") {
         return PathBuf::from(p).join("01Code");
     }
@@ -41,6 +48,144 @@ pub fn data_dir() -> PathBuf {
             .join("01Code")
     }
 }
+
+/// 数据目录：默认在软件目录下的 `data/`，配置、历史、会话、记忆都在这里，
+/// 整个文件夹跟着安装目录走（拷走即迁移）。软件目录不可写时回退系统数据目录。
+/// `CODING01_HOME` 显式指定时优先——测试与联调靠它隔离。
+pub fn data_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("CODING01_HOME") {
+        return p.into();
+    }
+    if let Some(p) = CACHED.get() {
+        return p.clone();
+    }
+    let local = app_dir().join("data");
+    let dir = if writable(&local) {
+        local
+    } else {
+        system_data_dir()
+    };
+    // 只缓存「真正落定」的值。测试里各用例会轮流改 `CODING01_HOME`，
+    // 上面两个分支都已经在变量分支直接返回，所以缓存不会串用例；
+    // 用 OnceLock 是为了避免每帧重复探测可写性。
+    CACHED.get_or_init(|| dir).clone()
+}
+
+static CACHED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 目录可写性探测：建目录 + 写一个探针文件。只在首次确定数据目录时调用。
+fn writable(dir: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".writable");
+    let ok = std::fs::write(&probe, b"1").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// 程序所在目录（01Code 可执行文件旁边）。`plugins/`、`skills/`、`fai/`、
+/// `clash/`、`data/` 都放在这里，随安装目录一起移动。
+pub fn app_dir() -> PathBuf {
+    static C: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(system_data_dir)
+    })
+    .clone()
+}
+
+/// 旧版本把数据写在系统数据目录；改到软件目录后做一次性搬迁，
+/// 让登录状态、账户与历史不丢。
+pub fn migrate_legacy() {
+    // 测试与自定义目录不参与搬迁
+    if std::env::var_os("CODING01_HOME").is_some() {
+        return;
+    }
+    let new = data_dir();
+    let old = system_data_dir();
+    if new == old || new.join("config.json").exists() || !old.join("config.json").is_file() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&new);
+    for f in [
+        "config.json",
+        "history.json",
+        "agent-history.json",
+        "ads.json",
+    ] {
+        let from = old.join(f);
+        if from.is_file() {
+            let _ = std::fs::copy(&from, new.join(f));
+        }
+    }
+    copy_tree(&old.join("memory"), &new.join("memory"), 0);
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path, depth: u8) {
+    if depth > 3 || !from.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(to);
+    let Ok(rd) = std::fs::read_dir(from) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let dst = to.join(e.file_name());
+        if p.is_dir() {
+            copy_tree(&p, &dst, depth + 1);
+        } else {
+            let _ = std::fs::copy(&p, &dst);
+        }
+    }
+}
+
+/// 项目/工作区名 → 工作目录。新建工作区时必须选定文件夹，这条映射是唯一来源。
+pub fn project_dir(name: &str) -> Option<PathBuf> {
+    let cfg = read();
+    let raw = cfg["project_dirs"][name].as_str()?;
+    let p = PathBuf::from(raw.trim());
+    p.is_dir().then_some(p)
+}
+
+/// 记录（或覆盖）某个项目/工作区的工作目录。
+pub fn set_project_dir(name: &str, dir: &std::path::Path) {
+    let mut cfg = read();
+    if !cfg["project_dirs"].is_object() {
+        cfg["project_dirs"] = json!({});
+    }
+    cfg["project_dirs"][name] = json!(dir.display().to_string());
+    let _ = write(&cfg);
+}
+
+/// 重命名工作区时同步搬走目录映射：旧名字的键直接删掉，
+/// 免得改名后新名字找不到目录、又留下一条指向不明的旧记录。
+pub fn rename_project_dir(old: &str, new: &str) {
+    let mut cfg = read();
+    let Some(dir) = cfg["project_dirs"][old].as_str().map(str::to_string) else {
+        return;
+    };
+    if let Some(obj) = cfg["project_dirs"].as_object_mut() {
+        obj.remove(old);
+        obj.insert(new.to_string(), json!(dir));
+    }
+    let _ = write(&cfg);
+}
+
+/// 删除工作区时一并清掉目录映射（磁盘上的文件夹不动）。
+pub fn remove_project_dir(name: &str) {
+    let mut cfg = read();
+    if let Some(obj) = cfg["project_dirs"].as_object_mut() {
+        if obj.remove(name).is_none() {
+            return;
+        }
+    }
+    let _ = write(&cfg);
+}
+
 pub fn read() -> Value {
     std::fs::read(data_dir().join("config.json"))
         .ok()
@@ -51,7 +196,16 @@ pub fn write(v: &Value) -> Result<(), String> {
     private_write(&data_dir().join("config.json"), v)
 }
 pub fn private_write(path: &std::path::Path, v: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
+    private_write_bytes(path, &bytes)
+}
+
+/// 直接写已序列化字节，避免大文件再复制成 serde_json::Value。
+pub fn private_write_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    // 配置、历史与 Agent 上下文可能从不同线程写入，串行化临时文件与替换
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().unwrap();
     let dir = path.parent().ok_or("配置目录无效")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
@@ -69,30 +223,7 @@ pub fn private_write(path: &std::path::Path, v: &Value) -> Result<(), String> {
         o.mode(0o600);
     }
     let mut f = o.open(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(&serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    f.write_all(bytes).map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
     std::fs::rename(tmp, path).map_err(|e| e.to_string())
-}
-#[derive(Clone, Debug)]
-pub struct ClientCfg {
-    pub ws_url: String,
-    pub token: Option<String>,
-}
-impl ClientCfg {
-    pub fn load() -> Self {
-        let v = read();
-        Self {
-            ws_url: v["ws_url"]
-                .as_str()
-                .unwrap_or("ws://127.0.0.1:32123/ws")
-                .into(),
-            token: v["token"].as_str().map(String::from),
-        }
-    }
-    pub fn save_token(token: &str) {
-        let mut v = read();
-        v["token"] = json!(token);
-        let _ = write(&v);
-    }
 }

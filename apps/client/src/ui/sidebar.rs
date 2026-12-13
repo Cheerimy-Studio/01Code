@@ -1,21 +1,27 @@
 use eframe::egui::{
-    self, Button, Color32, FontId, Pos2, RichText, Rounding, Sense, Shape, Stroke, Vec2,
+    self, Button, Color32, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2,
 };
 
 use crate::icons;
 use crate::logo;
-use crate::model::{Modal, Model, Session};
+use crate::model::{Modal, Model, Page, Session};
 
 use crate::theme as t;
 use crate::util::rel_time;
 
+use crate::widgets::Txt;
+
 /// 会话行:状态点 + 标题(裁切) + 相对时间
+#[allow(clippy::too_many_arguments)]
 fn session_row(
     ui: &mut egui::Ui,
     s: &Session,
     selected: bool,
     clicks: &mut Vec<String>,
     deletes: &mut Vec<String>,
+    renames: &mut Vec<String>,
+    rename: &mut Option<(String, String, bool)>,
+    commits: &mut Vec<(String, String)>,
 ) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
@@ -30,37 +36,109 @@ fn session_row(
         ui.painter()
             .add(Shape::rect_filled(rect, Rounding::same(10.0), bg));
     }
+    // 重命名态：整行就地变输入框，Enter 提交、Esc 放弃
+    if let Some((sid, draft, focus)) = rename.as_mut() {
+        if sid == &s.sid {
+            let field = egui::Rect::from_min_max(
+                Pos2::new(rect.left() + 8.0, rect.top() + 3.0),
+                Pos2::new(rect.right() - 8.0, rect.bottom() - 3.0),
+            );
+            // 右侧留 26px 给「保存」勾：输入框不再占满整行
+            let ok_r = Rect::from_center_size(
+                Pos2::new(field.right() - 11.0, field.center().y),
+                Vec2::splat(20.0),
+            );
+            let text_rect = Rect::from_min_max(
+                field.min + Vec2::new(2.0, 2.0),
+                Pos2::new(ok_r.left() - 4.0, field.max.y - 2.0),
+            );
+            let mut child =
+                ui.child_ui(text_rect, egui::Layout::left_to_right(egui::Align::Center));
+            let resp = child.add(
+                egui::TextEdit::singleline(draft)
+                    .frame(false)
+                    .margin(Vec2::new(2.0, 3.0))
+                    .desired_width(text_rect.width())
+                    .font(Txt::Body.font()),
+            );
+            if std::mem::take(focus) {
+                resp.request_focus();
+            }
+            // 保存（勾）：点它等同 Enter
+            let oresp = ui.interact(ok_r, ui.id().with(("rename-ok", &s.sid)), Sense::click());
+            if oresp.hovered() {
+                ui.painter()
+                    .add(Shape::rect_filled(ok_r, Rounding::same(6.0), t::HOVER));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            icons::check(
+                &ui.painter_at(ok_r),
+                ok_r.center(),
+                9.0,
+                if oresp.hovered() { t::ACCENT } else { t::MUTED },
+            );
+            let enter = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                || oresp.clicked();
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if enter {
+                commits.push((s.sid.clone(), draft.clone()));
+            } else if esc {
+                commits.push((String::new(), String::new()));
+            }
+            return;
+        }
+    }
+
+    // 选中只靠底色区分：左侧竖杠和状态圆点都已去掉，
+    // 列表更安静，也少两处容易错位的元素。
     let cy = rect.center().y;
-    icons::status_dot(
-        &ui.painter_at(rect),
-        Pos2::new(rect.left() + 12.0, cy),
-        if s.done { t::FAINT } else { t::GRN },
-    );
     // 标题区域裁切到时间标签之前,避免长标题压住时间
     let title_clip = egui::Rect::from_min_max(
-        Pos2::new(rect.left() + 24.0, rect.top()),
+        Pos2::new(rect.left() + 12.0, rect.top()),
         Pos2::new(rect.right() - 56.0, rect.bottom()),
     );
     let p_title = ui.painter_at(title_clip);
-    p_title.text(
-        Pos2::new(rect.left() + 24.0, cy),
-        egui::Align2::LEFT_CENTER,
+    // 长标题字符级截断补「…」，不再让裁剪矩形硬切掉半个字
+    let shown = super::model_picker::ellipsize_if_needed(
+        &p_title,
         &s.title,
-        egui::FontId::proportional(13.0),
+        &Txt::Body.font(),
+        title_clip.width() - 2.0,
+    );
+    crate::widgets::txt(
+        &p_title,
+        rect.left() + 12.0,
+        cy,
+        &shown,
+        crate::widgets::Txt::Body,
         if selected { t::TEXT } else { t::TEXT2 },
     );
     let p_time = ui.painter_at(rect);
-    p_time.text(
-        Pos2::new(rect.right() - 10.0, cy),
-        egui::Align2::RIGHT_CENTER,
-        rel_time(s.created_at),
-        egui::FontId::proportional(11.0),
+    // 右对齐：先测宽再按左端绘制，才能用同一套光学补偿
+    let time = rel_time(s.created_at);
+    let tw = p_time
+        .layout_no_wrap(time.clone(), Txt::Caption.font(), t::FAINT)
+        .size()
+        .x;
+    crate::widgets::txt(
+        &p_time,
+        rect.right() - 10.0 - tw,
+        cy,
+        &time,
+        crate::widgets::Txt::Caption,
         t::FAINT,
     );
     if resp.clicked() {
         clicks.push(s.sid.clone());
     }
     resp.context_menu(|ui| {
+        if ui
+            .button(RichText::new("重命名会话").color(t::TEXT2))
+            .clicked()
+        {
+            renames.push(s.sid.clone());
+            ui.close_menu();
+        }
         if ui
             .button(RichText::new("删除会话").color(t::DEL_TX))
             .clicked()
@@ -71,27 +149,293 @@ fn session_row(
     });
 }
 
-fn menu_row(ui: &mut egui::Ui, label: &str, icon: fn(&egui::Painter, Pos2, f32, Color32)) -> bool {
+/// 工作区行上的操作：全部延迟到列表绘制结束后再执行，
+/// 免得在遍历会话时同时可变借用 `model`。
+enum WsAct {
+    Open(String),
+    NewTask(String),
+    RenameSession(String),
+    Rename(String),
+    CommitRename,
+    CancelRename,
+    ChangeDir(String),
+    Delete(String),
+    ConfirmDelete,
+    CancelDelete,
+}
+
+const WS_ROW_H: f32 = 26.0;
+const WS_BTN: f32 = 20.0;
+
+/// 工作区标题行：左侧文件夹按钮点击即打开目录，右侧三个小按钮
+/// 分别对应重命名 / 改目录 / 删除（默认工作区不显示）。
+/// 重命名与删除确认都就地展开，不弹二级窗口。
+fn workspace_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    dir: Option<&std::path::Path>,
+    is_default: bool,
+    rename: &mut Option<(String, String, bool)>,
+    confirm: &mut Option<String>,
+    acts: &mut Vec<WsAct>,
+) {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
-    if resp.hovered() {
-        ui.painter()
-            .add(Shape::rect_filled(rect, Rounding::same(10.0), t::HOVER));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, WS_ROW_H), Sense::hover());
+    let p = ui.painter_at(rect);
+    let cy = rect.center().y;
+
+    // 文件夹按钮：整块 20×20 都可点，悬停给底色，指针变手型
+    let fbtn = Rect::from_center_size(Pos2::new(rect.left() + 11.0, cy), Vec2::splat(WS_BTN));
+    let f_id = ui.id().with(("ws-open", name));
+    let fresp = ui.interact(fbtn, f_id, Sense::click());
+    if fresp.hovered() {
+        p.rect_filled(fbtn, Rounding::same(6.0), t::HOVER);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fcolor = if fresp.hovered() { t::TEXT2 } else { t::MUTED };
+    // 图标自身已保证「锚点 = 墨迹重心」，这里直接给几何中心，不做任何手工微调
+    icons::folder(&p, fbtn.center(), 12.0, fcolor);
+    // 悬停显示真实路径：一眼能确认这个工作区指向哪个文件夹
+    let fresp = fresp.on_hover_text(match dir {
+        Some(d) => d.display().to_string(),
+        None => "默认工作区目录".to_string(),
+    });
+    if fresp.clicked() {
+        acts.push(WsAct::Open(name.to_string()));
+    }
+
+    // 重命名：整行变成输入框 + 对勾/叉，Enter 提交、Esc 取消
+    if let Some((old, draft, focus)) = rename.as_mut() {
+        if old == name {
+            // 右侧让出两个按钮的位置（对勾 + 叉），输入框到按钮左侧为止；
+            // 之前直接减 44 又按 right_bottom 算，输入框会把按钮区域盖住。
+            let field = Rect::from_min_max(
+                Pos2::new(rect.left() + 24.0, rect.top() + 2.0),
+                Pos2::new(rect.right() - 52.0, rect.bottom() - 2.0),
+            );
+            let mut child = ui.child_ui(field, egui::Layout::left_to_right(egui::Align::Center));
+            let resp = child.add(
+                egui::TextEdit::singleline(draft)
+                    .frame(false)
+                    .margin(Vec2::new(2.0, 4.0))
+                    .desired_width(field.width() - 4.0)
+                    .font(Txt::Label.font()),
+            );
+            if std::mem::take(focus) {
+                resp.request_focus();
+            }
+            let mut commit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                acts.push(WsAct::CancelRename);
+            }
+            let ok =
+                Rect::from_center_size(Pos2::new(rect.right() - 26.0, cy), Vec2::splat(WS_BTN));
+            let ok_resp = ui.interact(ok, ui.id().with(("ws-ok", name)), Sense::click());
+            let ok_bg = if ok_resp.hovered() {
+                t::SELECTED
+            } else {
+                Color32::TRANSPARENT
+            };
+            p.rect_filled(ok, Rounding::same(6.0), ok_bg);
+            icons::check(&p, ok.center(), 11.0, t::ACCENT);
+            if ok_resp.clicked() {
+                commit = true;
+            }
+            let no = Rect::from_center_size(Pos2::new(rect.right() - 8.0, cy), Vec2::splat(WS_BTN));
+            let no_resp = ui.interact(no, ui.id().with(("ws-no", name)), Sense::click());
+            if no_resp.hovered() {
+                p.rect_filled(no, Rounding::same(6.0), t::HOVER);
+            }
+            icons::close(&p, no.center(), 9.0, t::MUTED);
+            if no_resp.clicked() {
+                acts.push(WsAct::CancelRename);
+            }
+            if commit {
+                acts.push(WsAct::CommitRename);
+            }
+            return;
+        }
+    }
+
+    // 删除确认：名字变灰，右侧换成「删除 / 取消」两个小按钮
+    let confirming = confirm.as_deref() == Some(name);
+    let btn_count = if is_default { 0 } else { 3 };
+    let text_right = rect.right()
+        - if confirming {
+            96.0
+        } else {
+            btn_count as f32 * 22.0 + 4.0
+        };
+    let clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 24.0, rect.top()),
+        Pos2::new(text_right, rect.bottom()),
+    );
+    crate::widgets::txt(
+        &ui.painter_at(clip),
+        rect.left() + 24.0,
+        cy,
+        name,
+        crate::widgets::Txt::Label,
+        if confirming { t::MUTED } else { t::TEXT2 },
+    );
+
+    if confirming {
+        let del = Rect::from_min_size(
+            Pos2::new(rect.right() - 110.0, cy - 11.0),
+            Vec2::new(44.0, 22.0),
+        );
+        let dresp = ui.interact(del, ui.id().with(("ws-del-yes", name)), Sense::click());
+        p.rect_filled(del, Rounding::same(6.0), t::DEL_BG);
+        let dw = p
+            .layout_no_wrap("删除".into(), Txt::Micro.font(), t::DEL_TX)
+            .size()
+            .x;
+        crate::widgets::txt(
+            &p,
+            del.center().x - dw * 0.5,
+            del.center().y,
+            "删除",
+            crate::widgets::Txt::Micro,
+            t::DEL_TX,
+        );
+        if dresp.clicked() {
+            acts.push(WsAct::ConfirmDelete);
+        }
+        let no = Rect::from_min_size(
+            Pos2::new(rect.right() - 64.0, cy - 11.0),
+            Vec2::new(38.0, 22.0),
+        );
+        let nresp = ui.interact(no, ui.id().with(("ws-del-no", name)), Sense::click());
+        p.rect_filled(
+            no,
+            Rounding::same(6.0),
+            if nresp.hovered() {
+                t::HOVER
+            } else {
+                Color32::WHITE
+            },
+        );
+        let nw = p
+            .layout_no_wrap("取消".into(), Txt::Micro.font(), t::TEXT2)
+            .size()
+            .x;
+        crate::widgets::txt(
+            &p,
+            no.center().x - nw * 0.5,
+            no.center().y,
+            "取消",
+            crate::widgets::Txt::Micro,
+            t::TEXT2,
+        );
+        if nresp.clicked() {
+            acts.push(WsAct::CancelDelete);
+        }
+        return;
+    }
+
+    // 最右侧的 ＋：在该工作区下新建会话（默认工作区也有）
+    {
+        let pr = Rect::from_center_size(Pos2::new(rect.right() - 11.0, cy), Vec2::splat(WS_BTN));
+        let presp = ui.interact(pr, ui.id().with(("ws-new", name)), Sense::click());
+        if presp.hovered() {
+            p.rect_filled(pr, Rounding::same(6.0), t::HOVER);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        icons::plus(
+            &p,
+            pr.center(),
+            11.0,
+            if presp.hovered() { t::TEXT } else { t::MUTED },
+        );
+        let presp = presp.on_hover_text("在此工作区新建会话");
+        if presp.clicked() {
+            acts.push(WsAct::NewTask(name.to_string()));
+        }
+    }
+
+    if is_default {
+        return;
+    }
+    // 右侧三个小按钮：重命名 / 改目录 / 删除，悬停才点亮
+    for (i, (icon, id, tip)) in [
+        (
+            icons::pencil as fn(&egui::Painter, Pos2, f32, Color32),
+            "ws-rename",
+            "重命名工作区",
+        ),
+        (
+            icons::folder as fn(&egui::Painter, Pos2, f32, Color32),
+            "ws-dir",
+            "更改工作目录",
+        ),
+        (icons::trash, "ws-delete", "删除工作区"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cx = rect.right() - 33.0 - (btn_count - 1 - i) as f32 * 22.0;
+        let br = Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(WS_BTN));
+        let resp = ui.interact(br, ui.id().with((id, name)), Sense::click());
+        if resp.hovered() {
+            p.rect_filled(br, Rounding::same(6.0), t::HOVER);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let color = if resp.hovered() {
+            if id == "ws-delete" {
+                t::DEL_TX
+            } else {
+                t::TEXT2
+            }
+        } else {
+            t::FAINT
+        };
+        icon(&p, br.center(), 11.5, color);
+        let resp = resp.on_hover_text(tip);
+        if resp.clicked() {
+            acts.push(match id {
+                "ws-rename" => WsAct::Rename(name.to_string()),
+                "ws-dir" => WsAct::ChangeDir(name.to_string()),
+                _ => WsAct::Delete(name.to_string()),
+            });
+        }
+    }
+}
+
+fn menu_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: fn(&egui::Painter, Pos2, f32, Color32),
+    selected: bool,
+) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
+    if selected || resp.hovered() {
+        ui.painter().add(Shape::rect_filled(
+            rect,
+            Rounding::same(10.0),
+            if selected { t::SELECTED } else { t::HOVER },
+        ));
     }
     let p = ui.painter_at(rect);
     let cy = rect.center().y;
-    icon(&p, Pos2::new(rect.left() + 12.0, cy), 14.0, t::MUTED);
-    p.text(
-        Pos2::new(rect.left() + 28.0, cy),
-        egui::Align2::LEFT_CENTER,
+    icon(
+        &p,
+        Pos2::new(rect.left() + 12.0, cy),
+        14.0,
+        if selected { t::TEXT } else { t::MUTED },
+    );
+    crate::widgets::txt(
+        &p,
+        rect.left() + 28.0,
+        cy,
         label,
-        egui::FontId::proportional(13.5),
-        t::TEXT2,
+        crate::widgets::Txt::Section,
+        if selected { t::TEXT } else { t::TEXT2 },
     );
     resp.clicked()
 }
 
-/// 小图标按钮(工作区头部)
+/// 小图标按钮(工作区头部)：图标以按钮几何中心为锚点，不做垂直微调。
 fn icon_button(ui: &mut egui::Ui, icon: fn(&egui::Painter, Pos2, f32, Color32)) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     if resp.hovered() {
@@ -106,6 +450,13 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
     let mut clicks: Vec<String> = Vec::new();
     let mut deletes: Vec<String> = Vec::new();
     let mut open_account = false;
+    // 就地编辑状态先取出，避免遍历会话时再可变借用 model
+    let mut ws_rename = model.ws_rename.take();
+    let mut ws_delete = model.ws_delete.take();
+    let mut ws_acts: Vec<WsAct> = Vec::new();
+    let mut session_renames: Vec<String> = Vec::new();
+    let mut session_rename = model.rename_session.take();
+    let mut session_commits: Vec<(String, String)> = Vec::new();
     egui::SidePanel::left("left")
         .exact_width(248.0)
         .resizable(false)
@@ -139,7 +490,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 let ty = cy - name.size().y * 0.5;
                 p.galley(Pos2::new(tx, ty), name.clone(), t::TEXT);
                 // Code 徽标(整体下移 1px,与文字视觉对齐)
-                let bg = p.layout_no_wrap("Code".into(), FontId::proportional(8.5), Color32::WHITE);
+                let bg = p.layout_no_wrap("Code".into(), Txt::Badge.font(), Color32::WHITE);
                 let bw = bg.size().x + 10.0;
                 let bh = 16.0;
                 let bx = tx + name.size().x + 8.0;
@@ -158,17 +509,21 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                     Color32::WHITE,
                 );
             }
-            ui.add_space(12.0);
+            ui.add_space(10.0);
 
             // 新会话
             let w = ui.available_width();
             if ui
                 .add_sized(
                     [w, 42.0],
-                    Button::new(RichText::new("＋  新会话").size(13.5).color(t::TEXT))
-                        .fill(t::WHITE)
-                        .stroke(Stroke::new(1.0_f32, t::BORDER))
-                        .rounding(Rounding::same(10.0)),
+                    Button::new(
+                        RichText::new("＋  新会话")
+                            .size(Txt::Section.size())
+                            .color(t::TEXT),
+                    )
+                    .fill(Color32::from_rgb(0xFD, 0xFB, 0xF7))
+                    .stroke(Stroke::new(1.0_f32, t::BORDER))
+                    .rounding(Rounding::same(11.0)),
                 )
                 .clicked()
             {
@@ -176,29 +531,197 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             }
             ui.add_space(8.0);
 
-            if menu_row(ui, "扩展", icons::grid4) {
-                model.settings.cli("扩展", vec!["capabilities".into()]);
-            }
-            if menu_row(ui, "定时任务", icons::clock) {
-                model.settings.tab = 1;
+            if menu_row(ui, "设置", icons::gear, false) {
                 model.settings.clear_status();
                 model.modal = Some(Modal::Settings);
             }
-            if menu_row(ui, "设置", icons::gear) {
+            if menu_row(ui, "插件与技能", icons::grid4, model.page == Page::Skills) {
+                model.page = Page::Skills;
+                model.model_picker_open = false;
+                model.modal = None;
                 model.settings.clear_status();
-                model.modal = Some(Modal::Settings);
+                model.skills.show_market();
             }
             ui.add_space(6.0);
 
-            // 工作区头部:标题 + 搜索图标
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("工作区").size(11.0).color(t::FAINT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, icons::search) {
-                        model.show_search = !model.show_search;
+            // 工作区头部：标题与两个图标按钮共用同一条中线。
+            // 标题原来用 `ui.label`（egui 行盒排版），和右侧 22px 图标按钮的
+            // 中心不同源，所以标题总是显得偏高；这里改成先定一行固定高度，
+            // 标题自绘在该行中线，按钮也在这条线上。
+            const HEAD_H: f32 = 26.0;
+            let (head, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), HEAD_H), Sense::hover());
+            crate::widgets::txt_in(
+                &ui.painter_at(head),
+                Rect::from_min_max(
+                    Pos2::new(head.left() + 2.0, head.top()),
+                    Pos2::new(head.right() - 56.0, head.bottom()),
+                ),
+                "工作区",
+                crate::widgets::Txt::Caption,
+                t::FAINT,
+                crate::widgets::TextAlign::Left,
+            );
+            let mut child = ui.child_ui(
+                Rect::from_min_max(
+                    Pos2::new(head.right() - 52.0, head.center().y - 11.0),
+                    Pos2::new(head.right(), head.center().y + 11.0),
+                ),
+                egui::Layout::right_to_left(egui::Align::Center),
+            );
+            if icon_button(&mut child, icons::search) {
+                model.show_search = !model.show_search;
+            }
+            if icon_button(&mut child, icons::plus) {
+                model.workspace_editor = !model.workspace_editor;
+                model.workspace_input.clear();
+                model.workspace_dir_draft = None;
+                model.workspace_focus = model.workspace_editor;
+            }
+
+            if model.workspace_editor {
+                ui.add_space(3.0);
+                let mut create = false;
+                let mut cancel = false;
+                let mut pick = false;
+                egui::Frame::none()
+                    .fill(t::WHITE)
+                    .stroke(Stroke::new(1.0_f32, t::BORDER))
+                    .rounding(Rounding::same(9.0))
+                    .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        // 统一 26px 行高：输入框与按钮同高，文字才和按钮上下对齐
+                        const ROW_H: f32 = 26.0;
+                        ui.horizontal(|ui| {
+                            if icon_button(ui, icons::folder) {
+                                pick = true;
+                            }
+                            // 输入框自带 2px 上边距，galley 贴顶会让文字比按钮高 2~4px。
+                            // 用 4px 垂直 margin 把控件高度撑到 ≈26px，再由 Align::Center
+                            // 与「创建 / 取消」落在同一条中线上。
+                            let w = (ui.available_width() - 104.0).max(56.0);
+                            // 文本基线：TextEdit 把文字画在自己盒子的顶部，而盒子高度随
+                            // margin 变化，直接放进去会比按钮高 2px。这里给它一个固定
+                            // 26px 的占位再整体微调，行高由按钮决定，文字就与「创建」
+                            // 落在同一条中线上（截图逐像素量过）。
+                            //
+                            // 文字只下移 1px、文件夹图标下移 1px：folder 的页签让墨迹
+                            // 重心偏上，一升一降之后三者的光学中线才一致。
+                            const TEXT_DY: f32 = 0.0;
+                            let (tr, _) = ui
+                                .allocate_exact_size(Vec2::new(w, ROW_H - TEXT_DY), Sense::hover());
+                            let inner = Rect::from_min_size(
+                                tr.min + Vec2::new(0.0, TEXT_DY),
+                                Vec2::new(tr.width(), tr.height()),
+                            );
+                            let mut field = ui
+                                .child_ui(inner, egui::Layout::left_to_right(egui::Align::Center));
+                            let resp = field
+                                .add(
+                                    egui::TextEdit::singleline(&mut model.workspace_input)
+                                        .hint_text("项目/工作区名称")
+                                        .frame(false)
+                                        .margin(Vec2::new(0.0, 3.0))
+                                        .desired_width(tr.width()),
+                                )
+                                .on_hover_text("输入项目名后选择文件夹");
+                            ui.add_space(2.0);
+                            if ui
+                                .add_sized(
+                                    [42.0, ROW_H],
+                                    Button::new(
+                                        RichText::new("创建")
+                                            .size(Txt::Caption.size())
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(t::ACCENT)
+                                    .rounding(Rounding::same(7.0)),
+                                )
+                                .clicked()
+                            {
+                                create = true;
+                            }
+                            if ui
+                                .add_sized(
+                                    [42.0, ROW_H],
+                                    Button::new(
+                                        RichText::new("取消")
+                                            .size(Txt::Caption.size())
+                                            .color(t::TEXT2),
+                                    )
+                                    .fill(t::WHITE)
+                                    .stroke(Stroke::new(1.0_f32, t::BORDER))
+                                    .rounding(Rounding::same(7.0)),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                            if std::mem::take(&mut model.workspace_focus) {
+                                resp.request_focus();
+                            }
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                create = true;
+                            }
+                        });
+                        // 已选目录时补一行真实路径；未选时不再写引导语，
+                        // 文件夹图标本身就是入口，多一句提示只会把这一行撑高
+                        if let Some(d) = &model.workspace_dir_draft {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(d.display().to_string())
+                                    .size(Txt::Micro.size())
+                                    .color(t::MUTED),
+                            );
+                        }
+                    });
+                if pick {
+                    if let Some(dir) = rfd::FileDialog::new()
+                        .set_title("选择工作目录")
+                        .pick_folder()
+                    {
+                        if model.workspace_input.trim().is_empty() {
+                            model.workspace_input = dir
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                        }
+                        model.workspace_dir_draft = Some(dir);
                     }
-                });
-            });
+                }
+                if create {
+                    // 未选目录就直接创建 → 先补选，一次点击不用来回点两次
+                    if model.workspace_dir_draft.is_none() {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_title("选择工作目录")
+                            .pick_folder()
+                        {
+                            model.workspace_dir_draft = Some(dir);
+                        }
+                    }
+                    if let Some(dir) = model.workspace_dir_draft.clone() {
+                        let name = if model.workspace_input.trim().is_empty() {
+                            dir.file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "新工作区".into())
+                        } else {
+                            model.workspace_input.clone()
+                        };
+                        model.create_workspace(&name, &dir);
+                        model.workspace_dir_draft = None;
+                    } else {
+                        model.settings.status = "请先选择工作目录".into();
+                    }
+                }
+                if cancel {
+                    model.workspace_editor = false;
+                    model.workspace_input.clear();
+                    model.workspace_dir_draft = None;
+                    model.workspace_focus = false;
+                }
+                ui.add_space(4.0);
+            }
 
             if model.show_search {
                 let w = ui.available_width();
@@ -227,25 +750,41 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 .max_height(scroll_h)
                 .show(ui, |ui| {
                     let groups = model.groups();
-                    let sessions = model.sessions.clone();
+                    let sessions = &model.sessions;
                     for (ws_name, idxs) in groups {
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(2.0);
-                            let (r, _) =
-                                ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
-                            icons::folder(ui.painter(), r.center(), 12.0, t::MUTED);
-                            ui.label(RichText::new(&ws_name).size(12.0).color(t::TEXT2));
-                        });
+                        let dir = crate::config::project_dir(&ws_name);
+                        workspace_row(
+                            ui,
+                            &ws_name,
+                            dir.as_deref(),
+                            ws_name == crate::model::DEFAULT_WORKSPACE,
+                            &mut ws_rename,
+                            &mut ws_delete,
+                            &mut ws_acts,
+                        );
                         for idx in idxs {
                             let s = &sessions[idx];
                             let selected = s.sid == model.active_sid;
-                            session_row(ui, s, selected, &mut clicks, &mut deletes);
+                            session_row(
+                                ui,
+                                s,
+                                selected,
+                                &mut clicks,
+                                &mut deletes,
+                                &mut session_renames,
+                                &mut session_rename,
+                                &mut session_commits,
+                            );
                         }
                     }
                     if sessions.is_empty() {
                         ui.add_space(10.0);
-                        ui.label(RichText::new("暂无会话").size(12.0).color(t::FAINT));
+                        ui.label(
+                            RichText::new("暂无会话")
+                                .size(Txt::Label.size())
+                                .color(t::FAINT),
+                        );
                     }
                 });
 
@@ -254,20 +793,13 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), user_h), Sense::click());
             let p = ui.painter_at(rect);
             let sep_y = rect.top() + 0.5;
-            if resp.hovered() {
-                p.add(Shape::rect_filled(
-                    rect.shrink2(Vec2::new(0.0, 5.0)),
-                    Rounding::same(8.0),
-                    t::HOVER,
-                ));
-            }
             let cy = (sep_y + rect.bottom() - 8.0) * 0.5;
             let connected = model.settings.key_configured;
             let ax = rect.left() + 16.0;
             p.add(Shape::circle_filled(
                 Pos2::new(ax, cy),
                 15.0,
-                if connected { t::SKY } else { t::SELECTED },
+                if connected { t::ACCENT } else { t::SELECTED },
             ));
             icons::user(
                 &p,
@@ -292,13 +824,14 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 "未登录".to_string()
             };
             let sub = if connected {
-                if model.settings.account.is_null() {
+                if model.settings.account.is_null() && model.settings.syncing {
                     "正在同步账户…"
                 } else {
                     "已连接言灵中转"
                 }
             } else {
-                "点击登录言灵中转"
+                // 不论是否装了插件通道，都明确引导去登录言灵中转
+                "请登录言灵中转账户"
             };
             let clip = egui::Rect::from_min_max(
                 Pos2::new(rect.left() + 40.0, rect.top()),
@@ -306,9 +839,8 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             );
             let pt = ui.painter_at(clip);
             // 按实际字形高度居中两行文字，避免固定偏移在不同字号/缩放下偏低
-            let name_gal = pt.layout_no_wrap(name, egui::FontId::proportional(13.5), t::TEXT);
-            let sub_gal =
-                pt.layout_no_wrap(sub.to_string(), egui::FontId::proportional(11.0), t::FAINT);
+            let name_gal = pt.layout_no_wrap(name, Txt::Section.font(), t::TEXT);
+            let sub_gal = pt.layout_no_wrap(sub.to_string(), Txt::Caption.font(), t::FAINT);
             let gap = 3.0;
             let total = name_gal.size().y + gap + sub_gal.size().y;
             let top = cy - total * 0.5;
@@ -333,8 +865,92 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             }
         });
 
+    model.ws_rename = ws_rename;
+    model.ws_delete = ws_delete;
+    // 提交或放弃会话重命名
+    for (sid, title) in session_commits.drain(..) {
+        if sid.is_empty() {
+            session_rename = None;
+        } else {
+            model.set_session_title(&sid, &title);
+            session_rename = None;
+        }
+    }
+    model.rename_session = session_rename;
+    for sid in session_renames {
+        ws_acts.push(WsAct::RenameSession(sid));
+    }
+    for act in ws_acts {
+        match act {
+            WsAct::Open(name) => {
+                // 默认工作区没有目录映射，打开的就是默认工作目录（workspace/），
+                // 之前误用了 agent::workspace()，会带上别的会话残留的 active 目录。
+                let dir = crate::config::project_dir(&name)
+                    .or_else(|| {
+                        (name == crate::model::DEFAULT_WORKSPACE)
+                            .then(crate::agent::default_workspace)
+                    })
+                    .unwrap_or_else(crate::agent::workspace);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(e) = open::that(&dir) {
+                    model.settings.status = format!("打开目录失败：{e}");
+                }
+            }
+            WsAct::NewTask(name) => {
+                model.new_task_in(&name);
+                model.settings.clear_status();
+            }
+            WsAct::RenameSession(sid) => {
+                let title = model
+                    .sessions
+                    .iter()
+                    .find(|s| s.sid == sid)
+                    .map(|s| s.title.clone())
+                    .unwrap_or_default();
+                model.rename_session = Some((sid.clone(), title, true));
+            }
+            WsAct::Rename(name) => {
+                model.ws_delete = None;
+                model.ws_rename = Some((name.clone(), name, true));
+            }
+            WsAct::CommitRename => {
+                if let Some((old, draft, _)) = model.ws_rename.clone() {
+                    match model.rename_workspace(&old, &draft) {
+                        Ok(()) => model.ws_rename = None,
+                        Err(e) => {
+                            model.settings.status = e;
+                            // 出错时保持编辑态，光标留在输入框里改
+                            if let Some(state) = model.ws_rename.as_mut() {
+                                state.2 = true;
+                            }
+                        }
+                    }
+                }
+            }
+            WsAct::CancelRename => model.ws_rename = None,
+            WsAct::ChangeDir(name) => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("选择工作目录")
+                    .pick_folder()
+                {
+                    model.set_workspace_dir(&name, &dir);
+                    model.settings.status = format!("已将「{name}」指向 {}", dir.display());
+                }
+            }
+            WsAct::Delete(name) => {
+                model.ws_rename = None;
+                model.ws_delete = Some(name);
+            }
+            WsAct::ConfirmDelete => {
+                if let Some(name) = model.ws_delete.clone() {
+                    model.delete_workspace(&name);
+                    model.ws_delete = None;
+                }
+            }
+            WsAct::CancelDelete => model.ws_delete = None,
+        }
+    }
     if open_account {
-        model.settings.tab = 0;
         model.settings.clear_status();
         model.modal = Some(Modal::Settings);
     }

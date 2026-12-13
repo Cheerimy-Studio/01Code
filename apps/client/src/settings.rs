@@ -1,4 +1,4 @@
-use crate::{config, gateway, runtime};
+use crate::{config, gateway};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{
@@ -7,7 +7,7 @@ use std::sync::{
     Arc,
 };
 pub const DEFAULT_BASE_URL: &str = "https://ai.gzmath.cn/v1";
-pub const DEFAULT_MODEL: &str = "deepseek-v4-pro";
+pub const DEFAULT_MODEL: &str = "auto/deepseek-flash";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelMeta {
     pub ctx: u64,
@@ -15,11 +15,13 @@ pub struct ModelMeta {
     pub tps: u64,
     pub free: bool,
     pub paid: bool,
+    /// 01Code 官方客户端限免（金色「限免」）
+    pub limited_free: bool,
+    /// 01Code 官方客户端折扣百分比（绿色「50%」）
+    pub discount: f64,
 }
 pub enum ResultMsg {
     LoggedOut,
-    Status(Result<String, String>),
-    /// 非致命提示：登录已成功但运行时启动失败等
     Notice(String),
     Code {
         code: String,
@@ -28,21 +30,16 @@ pub enum ResultMsg {
     },
     Bound,
     LoginFailed(String),
-    Saved(Option<String>),
-    Stopped(Result<String, String>),
     SyncError(String),
     Account(Value, Vec<Value>),
     Models(Vec<String>, HashMap<String, ModelMeta>),
     ModelsError(String),
-    Output(String, Result<String, String>),
 }
 pub struct SettingsState {
-    pub nullclaw: Option<String>,
     pub base_url: String,
     pub model: String,
     pub key_configured: bool,
     pub status: String,
-    pub tab: usize,
     pub models: Vec<String>,
     pub model_meta: HashMap<String, ModelMeta>,
     pub devices: Vec<Value>,
@@ -55,33 +52,32 @@ pub struct SettingsState {
     pub syncing_models: bool,
     /// 设备登录流程进行中（防止重复点击生成多个验证码/浏览器页）
     pub logging_in: bool,
-    pub reconnect: bool,
     /// 访问模式：0=普通（有变更询问）1=自主（有风险询问）2=完全访问
     pub access_mode: usize,
-    pub runtime_status: String,
-    /// 本客户端托管的 NullClaw 是否正在运行（暂停时禁止发送）
-    pub runtime_running: bool,
-    /// 思考强度 0=最低 … 4=最高，对应 NullClaw reasoning_effort
+    /// 思考强度 0=最低 … 4=最高，对应 reasoning_effort
     pub thinking_level: usize,
-    pub cron_schedule: String,
-    pub cron_prompt: String,
-    pub cron_id: String,
+    /// 提示词风格：0=标准协议版（原生 tool 字段），1=模拟协议版
+    pub prompt_mode: u8,
     tx: Sender<ResultMsg>,
     rx: Receiver<ResultMsg>,
     cancel: Arc<AtomicBool>,
     last_sync: std::time::Instant,
     last_models_sync: std::time::Instant,
 }
-/// 解析 /v1/models：只依赖 id；上下文/输出/速度缺失时按 0 处理，
-/// 兼容旧网关或第三方 OpenAI 兼容服务。
+/// 解析 /v1/models：只依赖 id；上下文/输出/速度缺失时按 0 处理。
 fn parse_models(data: &[Value]) -> (Vec<String>, HashMap<String, ModelMeta>) {
     let mut models = Vec::with_capacity(data.len());
     let mut meta = HashMap::new();
     for m in data {
-        let Some(id) = m["id"].as_str() else { continue };
-        models.push(id.to_string());
+        let Some(raw) = m["id"].as_str() else {
+            continue;
+        };
+        // 中转渠道的模型名带 `EAC/` 层级，定义域只加在最前面：
+        // `EAC/xxx` → `aicue/EAC/xxx`，展示与计算都保留 EAC。
+        let id = crate::plugins::gateway_model_id(raw);
+        models.push(id.clone());
         meta.insert(
-            id.to_string(),
+            id,
             ModelMeta {
                 ctx: m["context_length"]
                     .as_u64()
@@ -91,6 +87,8 @@ fn parse_models(data: &[Value]) -> (Vec<String>, HashMap<String, ModelMeta>) {
                 tps: m["tps"].as_u64().unwrap_or(0),
                 free: m["free"].as_bool().unwrap_or(false),
                 paid: m["paid"].as_bool().unwrap_or(false),
+                limited_free: m["limited_free"].as_bool().unwrap_or(false),
+                discount: m["discount"].as_f64().unwrap_or(0.0),
             },
         );
     }
@@ -98,22 +96,31 @@ fn parse_models(data: &[Value]) -> (Vec<String>, HashMap<String, ModelMeta>) {
 }
 impl SettingsState {
     pub fn load() -> Self {
-        let v = config::read();
+        let mut v = config::read();
+        // 清理旧版本遗留的明文令牌 / WS 地址；凭据只保存在系统钥匙串
+        let mut dirty = false;
+        if let Some(obj) = v.as_object_mut() {
+            for k in ["token", "ws_url"] {
+                if obj.remove(k).is_some() {
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            let _ = config::write(&v);
+        }
         let (tx, rx) = mpsc::channel();
-        // 客户端只服务言灵中转：网关地址固定，不再允许用户改到其他地址
         let base = DEFAULT_BASE_URL.to_string();
         // 仅网页登录:配置标记已绑定但系统凭据缺失时,回到未登录状态
         let mut key_configured = v["bound"].as_bool().unwrap_or(false);
         if key_configured {
             key_configured = gateway::base(&base).is_ok_and(|b| gateway::key(&b).is_ok());
         }
-        Self {
-            nullclaw: runtime::installed(),
+        let mut s = Self {
             base_url: base,
             model: v["model"].as_str().unwrap_or(DEFAULT_MODEL).into(),
             key_configured,
             status: String::new(),
-            tab: 0,
             models: Vec::new(),
             model_meta: HashMap::new(),
             devices: Vec::new(),
@@ -125,7 +132,6 @@ impl SettingsState {
             syncing: false,
             syncing_models: false,
             logging_in: false,
-            reconnect: false,
             access_mode: v["access_mode"]
                 .as_u64()
                 .map(|m| m.min(2) as usize)
@@ -136,38 +142,37 @@ impl SettingsState {
                         1
                     }
                 }),
-            runtime_status: "准备中".into(),
-            runtime_running: runtime::is_running(),
             thinking_level: v["thinking_level"].as_u64().unwrap_or(4).min(4) as usize,
-            cron_schedule: String::new(),
-            cron_prompt: String::new(),
-            cron_id: String::new(),
+            prompt_mode: config::prompt_mode(),
             tx,
             rx,
             cancel: Arc::new(AtomicBool::new(false)),
             last_sync: std::time::Instant::now(),
             last_models_sync: std::time::Instant::now(),
+        };
+        // 未登录但已装插件模型通道：默认选中第一个插件模型，
+        // 否则首轮请求必然打到没有凭据的官方网关。
+        if !s.key_configured && crate::plugins::model_meta(&s.model).is_none() {
+            if let Some(id) = crate::plugins::model_ids().first() {
+                s.model = id.clone();
+            }
         }
+        s
     }
     /// 清空设置页底部的临时状态文字（新会话、切换页面时调用）。
     pub fn clear_status(&mut self) {
         self.status.clear();
     }
-    pub fn thinking_effort(&self) -> &'static str {
-        config::thinking_effort(self.thinking_level as u64)
-    }
     pub fn thinking_label(&self) -> &'static str {
         config::thinking_label(self.thinking_level as u64)
     }
-    /// 保存思考强度并重启运行时使其生效（拖动时只预览，松手再调用）。
+    /// 思考强度直接写入配置，下一轮请求即时生效。
     pub fn set_thinking_level(&mut self, level: usize) {
         self.thinking_level = level.min(4);
         let mut c = config::read();
         c["thinking_level"] = json!(self.thinking_level);
         let _ = config::write(&c);
-        if !self.busy {
-            self.save();
-        }
+        self.status = "已更新思考强度".into();
     }
     pub fn access_label(&self) -> &'static str {
         match self.access_mode {
@@ -176,22 +181,48 @@ impl SettingsState {
             _ => "完全访问",
         }
     }
+    /// 访问模式由内置 Agent 桥在执行工具前读取，无需重启运行时。
     pub fn set_access_mode(&mut self, mode: usize) {
         self.access_mode = mode.min(2);
         let mut c = config::read();
         c["access_mode"] = json!(self.access_mode);
         let _ = config::write(&c);
-        if !self.busy {
-            self.save();
+        self.status = "已更新访问模式".into();
+    }
+    pub fn prompt_label(&self) -> &'static str {
+        match self.prompt_mode {
+            1 => "模拟协议",
+            _ => "标准协议",
         }
     }
-    /// 当前模型在网关侧标注的上下文上限（0=未标注）。
+
+    /// 提示模式的说明文案（保留给设置页说明用；悬浮提示已简化为只显示名称，
+    /// 因为两者都以「标准协议」开头会拼出重复）。
+    #[allow(dead_code)]
+    pub fn prompt_desc(&self) -> &'static str {
+        match self.prompt_mode {
+            1 => "模拟协议，兼容纯网页端模型、无系统提示词模型",
+            _ => "标准协议，兼容正常模型接口",
+        }
+    }
+    /// 提示词风格直接写配置，下一轮请求立即生效，无需重启。
+    pub fn set_prompt_mode(&mut self, mode: u8) {
+        self.prompt_mode = mode.min(1);
+        let mut c = config::read();
+        c["prompt_mode"] = json!(self.prompt_mode);
+        let _ = config::write(&c);
+        self.status = match self.prompt_mode {
+            1 => "已切换到模拟协议（兼容纯网页端、无系统提示词的模型）".into(),
+            _ => "已切换到标准协议（兼容正常模型接口）".into(),
+        };
+    }
+    /// 当前模型的上下文上限（0=未标注）。优先级：
+    /// 网关 `/models` 上报 > 插件清单声明 > 上游实测 > bug 名里的量级。
     pub fn context_limit(&self, model: &str) -> f32 {
-        self.model_meta
-            .get(model)
-            .map(|m| m.ctx as f32)
-            .filter(|v| *v > 0.0)
-            .unwrap_or(0.0)
+        if let Some(ctx) = self.model_meta.get(model).map(|m| m.ctx).filter(|v| *v > 0) {
+            return ctx as f32;
+        }
+        crate::plugins::live_ctx(model) as f32
     }
     /// 设备码剩余有效秒数（未开始登录时为 None）。
     pub fn device_remaining(&self) -> Option<u64> {
@@ -211,31 +242,8 @@ impl SettingsState {
         }
         String::new()
     }
-    pub fn bootstrap(&mut self) {
-        self.busy = true;
-        self.status = "正在准备 NullClaw".into();
-        let tx = self.tx.clone();
-        let base = self.base_url.clone();
-        let model = self.model.clone();
-        let key_configured = self.key_configured;
-        let thinking = self.thinking_effort();
-        let access_mode = self.access_mode;
-        std::thread::spawn(move || {
-            let r = (|| {
-                let status = runtime::install(false)?;
-                if key_configured {
-                    let b = gateway::base(&base)?;
-                    let k = gateway::key(&b)?;
-                    runtime::configure(&format!("{b}/v1"), &model, thinking, access_mode)?;
-                    runtime::start(&k)?;
-                }
-                Ok(status)
-            })();
-            let _ = tx.send(ResultMsg::Status(r));
-        });
-    }
-    /// 凭据被网关判定失效：清除本地状态并停止运行时，下次启动回到未登录
-    fn clear_auth(&mut self) {
+    /// 凭据被网关判定失效：清除本地状态，下次启动回到未登录
+    pub(crate) fn clear_auth(&mut self) {
         self.key_configured = false;
         self.account = Value::Null;
         self.models.clear();
@@ -244,10 +252,8 @@ impl SettingsState {
         self.verification_uri.clear();
         self.device_expires = None;
         self.logging_in = false;
-        self.runtime_running = false;
         let base = self.base_url.clone();
         std::thread::spawn(move || {
-            let _ = runtime::stop();
             if let Ok(b) = gateway::base(&base) {
                 let _ = gateway::forget(&b);
             }
@@ -256,8 +262,7 @@ impl SettingsState {
             let _ = config::write(&c);
         });
     }
-    pub fn tick(&mut self) -> Vec<(String, String)> {
-        let mut outputs = Vec::new();
+    pub fn tick(&mut self) {
         while let Ok(r) = self.rx.try_recv() {
             match r {
                 ResultMsg::LoggedOut => {
@@ -265,7 +270,6 @@ impl SettingsState {
                     self.syncing = false;
                     self.syncing_models = false;
                     self.logging_in = false;
-                    self.runtime_running = false;
                     self.key_configured = false;
                     self.account = Value::Null;
                     self.models.clear();
@@ -275,45 +279,7 @@ impl SettingsState {
                     self.device_expires = None;
                     self.status = "已退出登录".into();
                 }
-                ResultMsg::Status(r) => {
-                    self.syncing = false;
-                    self.syncing_models = false;
-                    self.nullclaw = runtime::installed();
-                    // 登录进行中时，其他操作的完成消息不得清掉验证码或解除忙碌
-                    if !self.logging_in {
-                        self.busy = false;
-                        self.device_code.clear();
-                        self.verification_uri.clear();
-                        self.device_expires = None;
-                    }
-                    if r.as_ref().is_err_and(|e| e.contains("登录已失效")) {
-                        self.clear_auth();
-                    }
-                    let ok = r.is_ok();
-                    self.runtime_status = r.clone().unwrap_or_else(|e| e);
-                    self.status = self.runtime_status.clone();
-                    if !self.key_configured && !self.logging_in {
-                        // 登录页不展示“已安装”等运行时准备状态
-                        self.status.clear();
-                    }
-                    self.reconnect = ok;
-                    self.runtime_running = runtime::is_running();
-                    if ok && self.key_configured {
-                        self.last_sync = std::time::Instant::now();
-                        // 启动时账户已并行同步；这里只补缺失的部分，避免重复请求
-                        if self.models.is_empty() {
-                            self.sync_models();
-                        }
-                        if self.account.is_null() {
-                            self.sync_account();
-                        }
-                    }
-                }
-                ResultMsg::Notice(n) => {
-                    self.status = n.clone();
-                    self.runtime_status = n;
-                    self.runtime_running = runtime::is_running();
-                }
+                ResultMsg::Notice(n) => self.status = n,
                 ResultMsg::Code {
                     code,
                     url,
@@ -337,8 +303,6 @@ impl SettingsState {
                     self.verification_uri.clear();
                     self.device_expires = None;
                     self.status = "已登录言灵中转".into();
-                    self.reconnect = true;
-                    self.runtime_running = runtime::is_running();
                     self.last_sync = std::time::Instant::now();
                     self.last_models_sync = std::time::Instant::now();
                     self.sync();
@@ -351,22 +315,6 @@ impl SettingsState {
                     self.device_expires = None;
                     self.status = e;
                 }
-                ResultMsg::Saved(warning) => {
-                    self.busy = false;
-                    self.key_configured = true;
-                    self.status = warning.unwrap_or_else(|| "已应用设置".into());
-                    self.runtime_status = self.status.clone();
-                    self.reconnect = true;
-                    self.runtime_running = runtime::is_running();
-                    self.last_sync = std::time::Instant::now();
-                    self.sync();
-                }
-                ResultMsg::Stopped(r) => {
-                    self.busy = false;
-                    self.runtime_running = runtime::is_running();
-                    self.status = r.unwrap_or_else(|e| e);
-                    self.runtime_status = self.status.clone();
-                }
                 ResultMsg::SyncError(e) => {
                     self.syncing = false;
                     if e.contains("登录已失效") {
@@ -376,7 +324,6 @@ impl SettingsState {
                 }
                 ResultMsg::Account(me, devices) => {
                     self.syncing = false;
-                    // 退出/凭据失效后忽略迟到的同步结果
                     if !self.key_configured {
                         continue;
                     }
@@ -391,15 +338,26 @@ impl SettingsState {
                     }
                     self.models = models;
                     self.model_meta = meta;
+                    // 老版本存的是不带定义域的裸名，这里补上再比对，
+                    // 否则会被当成「模型已下线」而切走。
+                    if crate::plugins::is_gateway_model(&self.model) && !self.model.contains('/') {
+                        self.model = crate::plugins::gateway_model_id(&self.model);
+                    }
                     if self.models.is_empty() {
                         self.status = "网关暂无可用模型，请联系管理员接入".into();
                     }
                     // 模型被管理员下线/改名：自动切到第一个可用模型并应用
-                    if !self.models.is_empty() && !self.models.iter().any(|m| m == &self.model) {
+                    // 插件通道的选中项不在网关列表里，不能被误判成"已下线"
+                    if !self.models.is_empty()
+                        && !self.models.iter().any(|m| m == &self.model)
+                        && crate::plugins::model_meta(&self.model).is_none()
+                    {
                         let old = self.model.clone();
                         self.model = self.models[0].clone();
-                        self.status = format!("模型 {old} 已不可用，已切换到 {}", self.model);
-                        self.save();
+                        let notice = format!("模型 {old} 已不可用，已切换到 {}", self.model);
+                        if self.save() {
+                            self.status = notice;
+                        }
                     }
                 }
                 ResultMsg::ModelsError(e) => {
@@ -408,10 +366,6 @@ impl SettingsState {
                         self.clear_auth();
                     }
                     self.status = format!("模型同步失败：{e}");
-                }
-                ResultMsg::Output(title, r) => {
-                    self.busy = false;
-                    outputs.push((title, r.unwrap_or_else(|e| e)));
                 }
             }
         }
@@ -422,12 +376,6 @@ impl SettingsState {
         {
             self.sync();
         }
-        // 运行时异常退出时及时反映到输入区，避免继续向已停止的网关发消息
-        if self.key_configured && !self.busy && self.runtime_running && !runtime::is_running() {
-            self.runtime_running = false;
-            self.status = "NullClaw 已停止".into();
-        }
-        outputs
     }
     pub fn login(&mut self) {
         if self.logging_in {
@@ -455,10 +403,8 @@ impl SettingsState {
         let cancel = self.cancel.clone();
         let tx = self.tx.clone();
         let model = self.model.clone();
-        let thinking = self.thinking_effort();
-        let access_mode = self.access_mode;
         std::thread::spawn(move || {
-            let r: Result<Option<String>, String> = (|| {
+            let r: Result<(), String> = (|| {
                 let v = gateway::begin(&b)?;
                 let dc = v["device_code"].as_str().ok_or("授权响应无效")?;
                 let code = v["user_code"].as_str().ok_or("授权响应无效")?.to_string();
@@ -488,7 +434,6 @@ impl SettingsState {
                 let mut interval = v["interval"].as_u64().unwrap_or(5).clamp(5, 60);
                 let mut transient = 0u32;
                 loop {
-                    // 等待下一次轮询；不超过验证码剩余有效期
                     let remaining = ttl.saturating_sub(started.elapsed().as_secs());
                     if remaining == 0 {
                         return Err("验证码已过期，请重新登录".into());
@@ -536,15 +481,7 @@ impl SettingsState {
                         let mut cfg = config::read();
                         cfg["auth_mode"] = json!("device");
                         let _ = config::write(&cfg);
-                        // 登录已经成立；运行时配置失败只提示，不回滚登录
-                        let runtime_err = (|| {
-                            runtime::configure(&format!("{b}/v1"), &model, thinking, access_mode)?;
-                            runtime::stop()?;
-                            runtime::start(k)?;
-                            Ok::<(), String>(())
-                        })()
-                        .err();
-                        return Ok(runtime_err.map(|e| format!("登录成功，但运行时启动失败：{e}")));
+                        return Ok(());
                     }
                     let desc = result["error_description"].as_str().unwrap_or("");
                     match result["error"].as_str() {
@@ -558,17 +495,10 @@ impl SettingsState {
                     }
                 }
             })();
-            match r {
-                Ok(warning) => {
-                    let _ = tx.send(ResultMsg::Bound);
-                    if let Some(e) = warning {
-                        let _ = tx.send(ResultMsg::Notice(e));
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(ResultMsg::LoginFailed(e));
-                }
-            }
+            let _ = tx.send(match r {
+                Ok(()) => ResultMsg::Bound,
+                Err(e) => ResultMsg::LoginFailed(e),
+            });
         });
     }
     pub fn cancel_login(&mut self) {
@@ -578,7 +508,7 @@ impl SettingsState {
         self.device_expires = None;
         self.status = "正在取消登录…".into();
     }
-    /// 账户/用量每 60 秒同步；模型列表较慢（网关侧可能 10s+），5 分钟或按需刷新
+    /// 账户每 60 秒同步；模型列表较慢（网关侧可能 10s+），5 分钟或按需刷新
     pub fn sync(&mut self) {
         self.sync_account();
         if self.models.is_empty() || self.last_models_sync.elapsed().as_secs() >= 300 {
@@ -597,11 +527,14 @@ impl SettingsState {
             let r = (|| {
                 let b = gateway::base(&base)?;
                 let k = gateway::key(&b)?;
-                let me = optional_get(&b, &k, "/v1/me")?;
+                // 账户是主数据：失败要明确显示；设备列表是可选数据
+                let me = gateway::get(&b, &k, "/v1/me")?;
                 let devices = optional_get(&b, &k, "/v1/devices")
                     .ok()
                     .and_then(|v| v["rows"].as_array().cloned())
                     .unwrap_or_default();
+                // 后台登记设备公钥/刷新 attest token；网关未启用时静默失败
+                crate::attest::refresh_async(&b, &k);
                 Ok((me, devices))
             })();
             let _ = tx.send(match r {
@@ -634,6 +567,7 @@ impl SettingsState {
             });
         });
     }
+    /// 同步保存模型/访问模式/思考强度；内置 Agent 下一轮直接使用新配置。
     pub fn save(&mut self) -> bool {
         if self.busy {
             return false;
@@ -649,31 +583,27 @@ impl SettingsState {
             self.status = "请选择模型".into();
             return false;
         }
-        self.busy = true;
-        let tx = self.tx.clone();
-        let model = self.model.clone();
-        let access_mode = self.access_mode;
-        let thinking = self.thinking_effort();
-        std::thread::spawn(move || {
-            let r = (|| {
-                let k = gateway::key(&b)?;
-                persist(&b, &model)?;
-                let mut cfg = config::read();
-                cfg["access_mode"] = json!(access_mode);
-                config::write(&cfg)?;
-                runtime::configure(&format!("{b}/v1"), &model, thinking, access_mode)?;
-                // 配置已写入，运行时重启失败只提示
-                let warning = runtime::stop()
-                    .and_then(|_| runtime::start(&k))
-                    .err()
-                    .map(|e| format!("模型已保存，但运行时重启失败：{e}"));
-                Ok(warning)
-            })();
-            let _ = tx.send(match r {
-                Ok(warning) => ResultMsg::Saved(warning),
-                Err(e) => ResultMsg::Status(Err(e)),
-            });
-        });
+        // 插件通道的模型不需要言灵账号，也不该把 `bound` 置真
+        let is_plugin = crate::plugins::model_meta(&self.model).is_some();
+        if !is_plugin && gateway::key(&b).is_err() {
+            self.status = "请先登录言灵中转".into();
+            return false;
+        }
+        let saved = if is_plugin {
+            persist_plugin(&self.model)
+        } else {
+            persist(&b, &self.model)
+        };
+        if let Err(e) = saved {
+            self.status = e;
+            return false;
+        }
+        let mut cfg = config::read();
+        cfg["access_mode"] = json!(self.access_mode);
+        cfg["thinking_level"] = json!(self.thinking_level);
+        cfg["prompt_mode"] = json!(self.prompt_mode);
+        let _ = config::write(&cfg);
+        self.status = "已应用设置".into();
         true
     }
     pub fn logout(&mut self) {
@@ -691,7 +621,6 @@ impl SettingsState {
                     let _ = gateway::revoke(&b, &k);
                 }
                 let _ = gateway::forget(&b);
-                let _ = runtime::stop();
                 let mut v = config::read();
                 v["bound"] = json!(false);
                 v["auth_mode"] = json!("device");
@@ -700,57 +629,8 @@ impl SettingsState {
             })();
             let _ = tx.send(match r {
                 Ok(()) => ResultMsg::LoggedOut,
-                Err(e) => ResultMsg::Status(Err(e)),
+                Err(e) => ResultMsg::LoginFailed(e),
             });
-        });
-    }
-    /// 暂停托管的 NullClaw；恢复通过保存/重启运行时完成
-    pub fn stop_runtime(&mut self) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let r = runtime::stop().map(|_| "NullClaw 已暂停".to_string());
-            let _ = tx.send(ResultMsg::Stopped(r));
-        });
-    }
-    pub fn update_runtime(&mut self) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let tx = self.tx.clone();
-        let base = self.base_url.clone();
-        let model = self.model.clone();
-        let key_configured = self.key_configured;
-        let thinking = self.thinking_effort();
-        let access_mode = self.access_mode;
-        std::thread::spawn(move || {
-            let r = (|| {
-                let status = runtime::install(true)?;
-                if key_configured {
-                    let b = gateway::base(&base)?;
-                    let k = gateway::key(&b)?;
-                    runtime::configure(&format!("{b}/v1"), &model, thinking, access_mode)?;
-                    runtime::start(&k)?;
-                }
-                Ok(status)
-            })();
-            let _ = tx.send(ResultMsg::Status(r));
-        });
-    }
-    pub fn cli(&mut self, title: &str, args: Vec<String>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        let tx = self.tx.clone();
-        let title = title.to_string();
-        std::thread::spawn(move || {
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let _ = tx.send(ResultMsg::Output(title, runtime::run(&refs)));
         });
     }
 }
@@ -762,8 +642,18 @@ fn optional_get(b: &str, k: &str, path: &str) -> Result<Value, String> {
         Err(_) => Ok(Value::Null),
     }
 }
+/// 插件模型只改选中项：不触碰 `bound`（那是言灵账号的登录标记）。
+fn persist_plugin(model: &str) -> Result<(), String> {
+    let mut v = config::read();
+    v["model"] = json!(model);
+    config::write(&v)
+}
 fn persist(b: &str, model: &str) -> Result<(), String> {
     let mut v = config::read();
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("token");
+        obj.remove("ws_url");
+    }
     v["base_url"] = json!(format!("{b}/v1"));
     v["model"] = json!(model);
     v["bound"] = json!(true);
@@ -777,21 +667,38 @@ mod tests {
     fn parses_model_metadata_and_tolerates_missing_fields() {
         let data = vec![
             json!({"id":"a","context_length":128000,"max_output_tokens":4096,"tps":55,"free":true}),
-            json!({"id":"b","context_window":64000,"paid":true}),
+            json!({"id":"b","context_window":64000,"paid":true,"limited_free":true}),
+            json!({"id":"c","paid":true,"discount":50}),
         ];
         let (models, meta) = parse_models(&data);
-        assert_eq!(models, vec!["a".to_string(), "b".to_string()]);
+        // 网关模型统一带定义域前缀，展示与计算都用 `aicue/xxx`
         assert_eq!(
-            meta["a"],
+            models,
+            vec![
+                "aicue/a".to_string(),
+                "aicue/b".to_string(),
+                "aicue/c".to_string()
+            ]
+        );
+        assert_eq!(
+            meta["aicue/a"],
             ModelMeta {
                 ctx: 128000,
                 out: 4096,
                 tps: 55,
                 free: true,
                 paid: false,
+                limited_free: false,
+                discount: 0.0,
             }
         );
-        assert_eq!(meta["b"].ctx, 64000, "兼容 context_window");
-        assert!(meta["b"].paid);
+        assert_eq!(meta["aicue/b"].ctx, 64000, "兼容 context_window");
+        assert!(meta["aicue/b"].paid);
+        assert!(meta["aicue/b"].limited_free);
+        assert_eq!(meta["aicue/c"].discount, 50.0);
+        // 已经带前缀的名字不重复加
+        let (again, _) = parse_models(&[json!({"id":"aicue/EAC/xxx"})]);
+        assert_eq!(again, vec!["aicue/EAC/xxx".to_string()]);
+        assert_eq!(crate::plugins::gateway_display_name(&again[0]), "EAC/xxx");
     }
 }

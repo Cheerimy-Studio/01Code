@@ -2,33 +2,88 @@ use crate::model::{Item, Session};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    io::Read,
+    fs::File,
+    io::BufReader,
+    path::Path,
     sync::{
         mpsc::{sync_channel, SyncSender},
         OnceLock,
     },
 };
-#[derive(Serialize, Deserialize)]
+
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Deserialize)]
 struct History {
     sessions: Vec<Session>,
     transcripts: HashMap<String, Vec<Item>>,
     active: String,
 }
-fn read_history(path: &std::path::Path) -> Option<History> {
-    let f = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    f.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 16 * 1024 * 1024 {
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct HistoryCheck {
+    sessions: serde::de::IgnoredAny,
+    transcripts: serde::de::IgnoredAny,
+    active: serde::de::IgnoredAny,
+}
+
+/// 序列化时只借用现有会话/记录，避免每 5 秒把整份历史克隆成 Value。
+#[derive(Serialize)]
+struct HistoryRef<'a> {
+    sessions: Vec<&'a Session>,
+    transcripts: HashMap<&'a str, &'a Vec<Item>>,
+    active: &'a str,
+}
+
+fn read_history(path: &Path) -> Option<History> {
+    let f = File::open(path).ok()?;
+    if f.metadata().ok()?.len() > MAX_BYTES {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    serde_json::from_reader(BufReader::new(f)).ok()
 }
-pub fn load() -> Option<(Vec<Session>, HashMap<String, Vec<Item>>, String)> {
+
+type Loaded = (Vec<Session>, HashMap<String, Vec<Item>>, String);
+
+pub fn load() -> Option<Loaded> {
     let dir = crate::config::data_dir();
     // 主文件损坏时回退到上一次有效快照，避免误判为空历史后覆盖
     let mut h = read_history(&dir.join("history.json"))
         .or_else(|| read_history(&dir.join("history.json.bak")))?;
     h.sessions.truncate(100);
+    // 清理历史遗留的演示会话：早期版本的截图钩子会把假数据写进 history.json，
+    // 表现就是「每次打开都有一条已执行的任务」。按内容特征识别后丢弃。
+    let demo_sids: Vec<String> = h
+        .transcripts
+        .iter()
+        .filter(|(_, items)| {
+            let user = items.iter().find_map(|i| match i {
+                Item::User(u) => Some(u.text.as_str()),
+                _ => None,
+            });
+            let tool = items.iter().find_map(|i| match i {
+                Item::Tool(t) => Some(t.call.as_str()),
+                _ => None,
+            });
+            matches!(user, Some("整理一下项目结构并跑一遍构建"))
+                && matches!(tool, Some(c) if c.starts_with("tool-ui-"))
+        })
+        .map(|(sid, _)| sid.clone())
+        .collect();
+    if !demo_sids.is_empty() {
+        h.sessions.retain(|s| !demo_sids.contains(&s.sid));
+        for sid in &demo_sids {
+            h.transcripts.remove(sid);
+        }
+        if demo_sids.contains(&h.active) {
+            h.active = h
+                .sessions
+                .first()
+                .map(|s| s.sid.clone())
+                .unwrap_or_default();
+        }
+    }
     h.transcripts
         .retain(|id, _| h.sessions.iter().any(|s| &s.sid == id));
     for items in h.transcripts.values_mut() {
@@ -48,73 +103,83 @@ pub fn load() -> Option<(Vec<Session>, HashMap<String, Vec<Item>>, String)> {
     }
     Some((h.sessions, h.transcripts, h.active))
 }
-fn snapshot(model: &crate::model::Model) -> serde_json::Value {
-    let mut sessions = model.sessions.clone();
-    sessions.truncate(100);
-    let transcripts = sessions
+
+fn serialize(model: &crate::model::Model) -> Option<Vec<u8>> {
+    let sessions: Vec<&Session> = model.sessions.iter().take(100).collect();
+    let transcripts: HashMap<&str, &Vec<Item>> = sessions
         .iter()
         .filter_map(|s| {
             model
                 .transcripts
                 .get(&s.sid)
-                .map(|items| (s.sid.clone(), items.clone()))
+                .map(|items| (s.sid.as_str(), items))
         })
         .collect();
-    serde_json::to_value(History {
+    let bytes = serde_json::to_vec(&HistoryRef {
         sessions,
         transcripts,
-        active: model.active_sid.clone(),
+        active: &model.active_sid,
     })
-    .unwrap_or(serde_json::Value::Null)
+    .ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
 }
-fn write(path: &std::path::Path, v: &serde_json::Value) {
+
+fn write_bytes(path: &Path, bytes: &[u8]) {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap();
     // 只把可解析的上一版留作备份，防止损坏文件覆盖掉最后的有效历史
-    if let Ok(bytes) = std::fs::read(path) {
-        if serde_json::from_slice::<History>(&bytes).is_ok() {
-            let _ = std::fs::write(path.with_file_name("history.json.bak"), &bytes);
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() <= MAX_BYTES {
+            if let Ok(f) = File::open(path) {
+                if serde_json::from_reader::<_, HistoryCheck>(BufReader::new(f)).is_ok() {
+                    let _ = std::fs::copy(path, path.with_file_name("history.json.bak"));
+                }
+            }
         }
     }
-    let _ = crate::config::private_write(path, v);
+    let _ = crate::config::private_write_bytes(path, bytes);
 }
-fn sender() -> &'static SyncSender<serde_json::Value> {
-    static S: OnceLock<SyncSender<serde_json::Value>> = OnceLock::new();
+
+fn sender() -> &'static SyncSender<Vec<u8>> {
+    static S: OnceLock<SyncSender<Vec<u8>>> = OnceLock::new();
     S.get_or_init(|| {
-        let (tx, rx) = sync_channel(1);
+        let (tx, rx) = sync_channel::<Vec<u8>>(1);
         let path = crate::config::data_dir().join("history.json");
         std::thread::spawn(move || {
-            while let Ok(v) = rx.recv() {
-                if serde_json::to_vec(&v)
-                    .map(|b| b.len() <= 16 * 1024 * 1024)
-                    .unwrap_or(false)
-                {
-                    write(&path, &v);
-                }
+            while let Ok(bytes) = rx.recv() {
+                write_bytes(&path, &bytes);
             }
         });
         tx
     })
 }
+
 pub fn save(model: &mut crate::model::Model) {
+    // 演示会话（截图核对用）永不落盘：否则下次启动会看到一条假执行记录
+    if model.demo {
+        model.history_dirty = false;
+        return;
+    }
     if model.gateway_mode && model.history_dirty {
-        match sender().try_send(snapshot(model)) {
-            Ok(()) => model.history_dirty = false,
-            Err(_) => {}
+        if let Some(bytes) = serialize(model) {
+            if sender().try_send(bytes).is_ok() {
+                model.history_dirty = false;
+            }
         }
     }
 }
+
 pub fn flush(model: &crate::model::Model) {
+    if model.demo {
+        return;
+    }
     if model.gateway_mode {
-        let v = snapshot(model);
-        if serde_json::to_vec(&v)
-            .map(|b| b.len() <= 16 * 1024 * 1024)
-            .unwrap_or(false)
-        {
-            write(&crate::config::data_dir().join("history.json"), &v);
+        if let Some(bytes) = serialize(model) {
+            write_bytes(&crate::config::data_dir().join("history.json"), &bytes);
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +189,7 @@ mod tests {
             text: "hello".into(),
             time: "12:00".into(),
             images: Vec::new(),
+            files: Vec::new(),
         });
         let value = serde_json::to_value(&item).unwrap();
         let restored: Item = serde_json::from_value(value).unwrap();
@@ -144,5 +210,30 @@ mod tests {
         m.user_submit();
         assert_eq!(m.active_sid, b);
         assert_eq!(m.drain_outbox().len(), 2);
+    }
+
+    #[test]
+    #[ignore]
+    fn history_bytes_roundtrip() {
+        let old = std::env::var_os("CODING01_HOME");
+        let home = std::env::temp_dir().join(format!("01code-history-{}", std::process::id()));
+        std::env::set_var("CODING01_HOME", &home);
+        let mut m = crate::model::Model::new(false);
+        m.new_task();
+        m.input = "hello history".into();
+        m.user_submit();
+        flush(&m);
+        let (sessions, transcripts, active) = load().expect("history load");
+        assert!(!sessions.is_empty());
+        assert!(transcripts
+            .values()
+            .flatten()
+            .any(|item| matches!(item, Item::User(u) if u.text.contains("hello history"))));
+        assert!(sessions.iter().any(|s| s.sid == active));
+        match old {
+            Some(v) => std::env::set_var("CODING01_HOME", v),
+            None => std::env::remove_var("CODING01_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

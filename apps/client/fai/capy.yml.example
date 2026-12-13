@@ -1,0 +1,73 @@
+# ============================================================================
+# FreeAIControl 2.1.1 - Capy 插件配置示例
+# ============================================================================
+# 免费广告模型（DeepSeek / GLM 等）需要：
+#   1) mode: device —— 网关伪装成本机设备执行回合，不消耗云机器额度；
+#   2) 美国出口 —— 这些 ads 模型带 unavailable:"region"，仅部分地区可用。
+# 两者都配置后，/v1/models 会列出 deepseek-...-ads / glm-...-ads。
+
+cookies:
+  - "__client=eyJhbGciOiJSUzI1NiIsImtpZCI6..."
+
+# 多账户：cookies 下每行一个 __client 即可。每个账户独立注册/缓存设备；
+# 某个账户设备注册失败（上游返回空列表）只会跳过该账户，其余账户照常出模型。
+
+# 回合落点：device（默认，免费 ads 模型可用）| web（云机器，需要 Capy 额度）
+mode: device
+
+# 设备策略：目前只支持 text —— 不读写宿主机文件、不执行任何命令。
+# 云端 agent 的文件/命令请求会被明确拒绝，工具调用仍由客户端自己执行。
+device_policy: text
+
+# 同账户已有回合在跑时的排队上限（秒，0=一直等）
+# queue_timeout: 30
+
+# 工具提示词风格：game（沙盒动作标签 + game_think）| json（标准 JSON 决策）
+# tool_style: game
+# cleanup_devices: true        # 启动时撤销遗留的 capy2api/device 设备记录
+
+# 会话粘性：同一会话在 TTL 内固定同一账户（秒，0=关闭）
+# conversation_ttl: 1800
+
+# 上报给上游的身份使用中性值，避免泄露真实主机/部署路径
+# device_hostname: workstation
+# device_title: Chat
+# hide_environment: true       # 要求模型不复述运行环境
+
+# 设备工作目录（可选；默认 /tmp/fai-workspace）
+# workspace_root: /tmp/fai-workspace
+
+# 会话缓存（可选；默认同目录 capy-sessions.json，只存 sess_ 标识）
+# state_path: ""
+
+# 设备凭据缓存：同目录 capy-devices.json（含 capyd_ 设备令牌，权限 0600）
+# 已有设备凭据时可直接导入，跳过注册：
+# device:
+#   org_id: "org_..."
+#   device_id: "device_..."
+#   machine_id: "..."
+#   token: "capyd_..."
+
+# ============================================================================
+# 美国出口（解锁 deepseek / glm 广告模型）
+# ============================================================================
+# 方式 A：内置 Clash 订阅（推荐，自动刷新、自动筛美国节点）
+# subscription_url: "https://example.com/clash-subscription.yaml"
+# route: us
+# refresh_seconds: 3600
+
+# 方式 B：本地 Clash 配置快照（可直接用完整 mihomo/Clash 配置，
+#         含 dns / rules / proxy-groups 均可；单条坏节点会被跳过）
+# clash_file: "profile.yaml"
+# route: us
+
+# 方式 C：外部 HTTP 代理（本机 Clash 已选好美国节点时最简单）
+# http_proxy: "http://127.0.0.1:7890"
+
+# 注意：route 失败会直接报错，不会静默回退直连。
+# route: us 时运行期节点失效会自动换到下一个可拨通的美国节点，并重建账户连接；
+# 固定节点名（route 写节点名）不做静默切换，需要自动故障转移请改成 route: us。
+# subscription_url / clash_file 按 refresh_seconds 定时重读，刷新失败保留旧节点。
+
+# network 仅影响 DNS 固定方式，与代理无关：
+# network: direct             # direct | cf

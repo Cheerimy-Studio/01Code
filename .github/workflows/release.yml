@@ -47,6 +47,35 @@ jobs:
           name: ${{ matrix.asset }}
           path: apps/client/${{ matrix.asset }}
           if-no-files-found: error
+  # 完整发布包：exe + fai/ + 预置 plugins/ 与 skills/，用户解压即用。
+  # 与上面的单文件二进制并行产出，一起挂到同一个 Release 上。
+  package-windows:
+    needs: binaries
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client
+      - name: Build package with built-in plugins and skills
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Verify seeded folders are present
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem dist -Directory | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $pkg "plugins/*.json"))) { throw "plugins/ missing" }
+          if (-not (Test-Path (Join-Path $pkg "skills/*/SKILL.md"))) { throw "skills/ missing" }
+          if (-not (Test-Path (Join-Path $pkg "fai/FreeAIControl.exe"))) { throw "fai/ missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 01Code-windows-x86_64-package
+          path: apps/client/dist/*.zip
+          if-no-files-found: error
   release:
     needs: binaries
     runs-on: ubuntu-latest

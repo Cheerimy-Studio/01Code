@@ -1,7 +1,6 @@
-//! 传输层抽象:内置模拟器(开发期替身)与 NullClaw WebChannel v1
+//! 传输层抽象:内置 Agent 桥与本地模拟器(开发期替身)
 
 pub mod sim;
-pub mod ws;
 
 use crate::events::Event;
 
@@ -14,6 +13,15 @@ pub enum InMsg {
         sid: String,
         request_id: String,
         approved: bool,
+    },
+    Cancel {
+        sid: String,
+    },
+    /// 编辑/回退：把历史截断到第 `index` 条 user 消息之前，再换成 `text`
+    Rewind {
+        sid: String,
+        index: usize,
+        text: String,
     },
 }
 

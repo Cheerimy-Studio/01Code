@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{InMsg, Transport};
-use crate::events::{Diff, Event, Role, TodoItem, TodoState};
+use crate::events::{CtxUsage, Diff, Event, Role, TodoItem, TodoState};
 
 pub struct Sim {
     rx: Receiver<Event>,
@@ -39,6 +39,9 @@ impl Transport for Sim {
                 thread::spawn(move || canned_reply(tx, sid, text));
             }
             InMsg::Approval { .. } => {}
+            InMsg::Cancel { .. } => {}
+            // 演示用模拟器没有历史，回退不产生可见效果
+            InMsg::Rewind { .. } => {}
         }
     }
 }
@@ -79,6 +82,7 @@ fn tool(
         call: call.into(),
         tool: tool.into(),
         meta: String::new(),
+        detail: String::new(),
     })
     .ok();
     thread::sleep(Duration::from_millis(ms));
@@ -87,6 +91,7 @@ fn tool(
         call: call.into(),
         ok: true,
         meta: meta.into(),
+        detail: meta.into(),
         diff,
     })
     .ok();
@@ -101,12 +106,19 @@ fn canned_main(tx: Sender<Event>) {
         workspace: "demo-shop".into(),
     })
     .ok();
-    tx.send(Event::CtxUsage {
+    tx.send(ctx_usage(sid, 41_000.0)).ok();
+    // 先呈现用户消息，保证演示会话有完整上下文
+    tx.send(Event::MessageBegin {
         sid: sid.into(),
-        used: 41_000.0,
-        limit: 200_000.0,
+        role: Role::User,
     })
     .ok();
+    tx.send(Event::MessageDelta {
+        sid: sid.into(),
+        text: "修复购物车金额精度问题，并补上回归测试。".into(),
+    })
+    .ok();
+    tx.send(Event::MessageEnd { sid: sid.into() }).ok();
     thread::sleep(Duration::from_millis(500));
     stream_text(
         &tx,
@@ -172,12 +184,7 @@ fn canned_main(tx: Sender<Event>) {
             ],
         }),
     );
-    tx.send(Event::CtxUsage {
-        sid: sid.into(),
-        used: 128_000.0,
-        limit: 200_000.0,
-    })
-    .ok();
+    tx.send(ctx_usage(sid, 128_000.0)).ok();
     tool(
         &tx,
         sid,
@@ -201,12 +208,7 @@ fn canned_main(tx: Sender<Event>) {
         sid,
         "修复完成,测试全部通过;可以生成 commit 提交本次变更。",
     );
-    tx.send(Event::CtxUsage {
-        sid: sid.into(),
-        used: 133_000.0,
-        limit: 200_000.0,
-    })
-    .ok();
+    tx.send(ctx_usage(sid, 133_000.0)).ok();
     tx.send(Event::SessionDone {
         sid: sid.into(),
         cost: "¥0.03".into(),
@@ -233,12 +235,26 @@ fn canned_reply(tx: Sender<Event>, sid: String, text: String) {
         None,
     );
     stream_text(&tx, &sid, "已确认相关实现,继续按计划执行中。");
-    tx.send(Event::CtxUsage {
-        sid,
-        used: 136_000.0,
-        limit: 200_000.0,
-    })
-    .ok();
+    tx.send(ctx_usage(&sid, 136_000.0)).ok();
+}
+
+fn ctx_usage(sid: &str, used: f32) -> Event {
+    let messages = used * 0.72;
+    let tools = used * 0.14;
+    let skills = used * 0.06;
+    let system = used * 0.05;
+    Event::CtxUsage {
+        sid: sid.to_string(),
+        info: CtxUsage {
+            used,
+            limit: 200_000.0,
+            messages,
+            tools,
+            skills,
+            system,
+            cache_hit: Some(97.8),
+        },
+    }
 }
 
 #[allow(unused)]

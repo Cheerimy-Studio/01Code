@@ -232,7 +232,7 @@ pub fn apply_window_icons() {}
 fn write_ico(path: &std::path::Path, rgba: &[u8], size: usize) -> bool {
     let row = size * 4;
     let xor_len = row * size;
-    let and_row = ((size + 31) / 32) * 4;
+    let and_row = size.div_ceil(32) * 4;
     let and_len = and_row * size;
     let mut data: Vec<u8> = Vec::with_capacity(40 + xor_len + and_len);
     data.extend((40u32).to_le_bytes());
@@ -254,7 +254,7 @@ fn write_ico(path: &std::path::Path, rgba: &[u8], size: usize) -> bool {
             data.push(rgba[i + 3]);
         }
     }
-    data.extend(std::iter::repeat(0u8).take(and_len));
+    data.extend(std::iter::repeat_n(0u8, and_len));
     let mut ico: Vec<u8> = Vec::new();
     ico.extend(0u16.to_le_bytes());
     ico.extend(1u16.to_le_bytes());

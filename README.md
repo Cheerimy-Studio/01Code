@@ -2,34 +2,89 @@
 
 Lite AI Agent For 言灵中转.
 
-连接言灵中转的桌面编码客户端，使用 Rust、egui 和本机 NullClaw。
+连接言灵中转的桌面编码客户端，使用 Rust、egui 原生绘制，内置 Agent 工具桥，无需额外运行时。
 
-当前版本：**0.0.1 Beta**。
+当前版本：**0.0.2 Beta**。
 
 ## 开始使用
 
-1. 启动客户端，首次运行自动从 `nullclaw/nullclaw` 官方 GitHub Release 下载当前平台的 NullClaw，并核对发布文件的 SHA-256。下载失败可在“设置 → 运行环境”重试。
-2. 在“账户”选择“在浏览器中登录”，核对验证码后允许登录。网关启用 GitHub 登录时，也可以在浏览器中使用 GitHub 账户。
-3. 登录成功后保存独立的设备 Key，自动同步账户、授权设备和模型列表。账户信息每 60 秒刷新，模型列表启动/登录时同步并每 5 分钟刷新，也可以手动同步。
-4. 登录后在输入框右下角选择模型与思考强度即可开始；模型接口兼容 OpenAI 格式。客户端**仅支持网页登录**，不提供 API Key 手动填写入口。
+1. 启动客户端，点击“在浏览器中登录”，核对浏览器中的验证码并确认。客户端**仅支持网页登录**，不提供 API Key 手动填写入口。
+2. 登录成功后，设备凭据保存到系统凭据管理器，并自动同步账户、授权设备和模型列表。账户每 60 秒刷新，模型列表启动/登录时同步并每 5 分钟刷新。
+3. 在输入框右下角选择模型与思考强度，在左下角选择访问模式，然后直接描述任务。
+4. 内置 Agent 会调用言灵中转的 OpenAI 兼容接口（`/v1/chat/completions`），流式显示回复；需要读写文件或执行命令时调用本地工具，工具结果写回对话后继续，直到任务完成。
 
 需要配套网关 1.7.61 或更新版本。设备登录必须由网关运营方先配置 HTTPS 和可信代理，见网关 README 的“01Code 客户端登录”。浏览器未能自动打开时，验证码与授权页仍保留在客户端，可复制后手动确认。
 
-## 功能
+## 内置 Agent
 
-- 账户、运行环境两个设置入口；模型在输入框右下角选择，完整列表向上弹出，思考强度可在同一弹层调节（Ctrl+T）。内容随窗口宽度调整，长页面独立滚动。
-- 自动安装、检查更新、启动和停止本客户端管理的 NullClaw；只回收受管路径下异常退出留下的进程，不影响其他路径自行安装的运行时。
-- NullClaw 暂停时禁止发送并提示先启动；恢复后自动重连。诊断、能力等只读窗口关闭后会回到原来的设置页。
-- 重复启动会聚焦已有窗口；设备登录进行中重复点击不会生成多个验证码、浏览器页或叠加遮罩。
-- 各会话使用独立 WebSocket 绑定，支持流式输出、工具调用状态卡片，断线自动重连；连接失败会显示真实错误。
-- 对话记录保存在本机，保留最近 100 个会话，历史文件上限 16 MiB；写入前保留上一份有效快照，主文件损坏时自动回退。图片缩略图不写入历史文件。
-- 文件附件复制到受管工作区，每个附件上限 10 MiB；图片预览缩至 1024 像素。原始文件不会被移动。
-- 支持查看能力、诊断、状态、Skill 列表，以及创建、查看和删除 Agent 定时任务。
-- NullClaw 的工具、记忆、MCP 和其他渠道使用其原生配置；高级配置和日志可从运行环境打开。
+客户端不再安装、启动或管理 NullClaw，也不再启动本地 WebSocket 转发。Agent 回合、流式解析、工具执行、审批和工作区沙箱都在客户端进程内完成：
 
-远程凭据只保存到系统凭据管理器（由网页登录颁发，仅本机可用）。NullClaw 使用带随机令牌的本地转发接口，实际模型调用携带 `X-01Code-Client: 01Code/0.0.1`。默认使用普通访问模式（仅工作区、supervised），可在输入框添加文件按钮旁切换普通 / 自主 / 完全访问。
+- **回合循环**：用户输入 → 模型流式回复 → 工具批次 → 工具结果回填 → 再次请求，最多 12 个工具步。参考 DSH agent-loop 的 turn/step 模型。
+- **提示词风格**：模型弹层底部可切换「标准工具」与「扮演工具」。标准版走原生 function calling；扮演版用沙盒游戏规则包装同一套工具，模型不支持原生 tools 时按约定 JSON 协议解析工具调用，减少部分网页端模型拒答。切换即时生效并写入配置。
+- **文件与命令**：`read_file`、`write_file`、`replace_in_file`、`list_files`、`search_files`、`run_command`。精确替换必须只匹配一次；读写文件默认限制在 `%APPDATA%/01Code/workspace`。
+- **计划**：`set_plan` 创建 3–8 步任务计划，客户端顶部显示进度并在多轮中保留；已完成步骤划线，执行中步骤显示动画。
+- **工作区**：侧栏“工作区”右侧的 `+` 新建项目/工作区时**必须选择一个文件夹**作为工作目录，工具读写、命令 `cwd` 与外部执行器挂载都以它为准；会话按工作区分组展示，切换会话时工作目录随之切换（`Workspace` 会写进系统提示，模型对目录知情）。设置里不再提供全局工作目录——那是默认值，不允许改。
+- **插件与技能**：侧栏「插件与技能」是独立页面，顶部两个页签把两类扩展分开管理。
+  - **技能 Skill**：带 `SKILL.md`（可选 `skill.json`）的本地提示词插件，注入系统提示词；支持 `+` 文件夹/ZIP 安装、新建、搜索筛选、`X` 管理模式、卸载确认与按 `config_schema` 渲染的配置 GUI。内置代码审查、Git 工作流；内置技能不允许 GUI 编辑/卸载。
+  - **插件 Plugin**：`plugin.json` 声明的**模型通道**（`kind: provider`），真正发请求。与可执行文件同级的 `plugins/`、`skills/` 是唯一来源：首次启动把默认清单落成可编辑文件，之后可改可删，不再有“内置不可卸载”。模型以 `定义域/模型名` 命名并按前缀路由（Z-AI 的定义域是 `z-ai`）；API Key 存系统凭据管理器。默认清单：Z-AI、智谱 BigModel、Capy、**FreeAIControl**、**ClashCore**。
+  - **FreeAIControl（独立卡片）**：`kind: fai`，Capy 通道的前置网关。01Code 维护并随包发布自己的版本（`fai/` 与可执行文件同级），面板负责起停、端口、本机密钥与工作目录挂载，不引导用户单独安装或升级；配置文件由面板渲染成 `fai/plugins/capy.yml`。
+  - **Capy 通道**：账户就是登录态——打开 Capy 登录页，粘贴浏览器里的 `__client` Cookie 即授权设备，支持多账户。详情页只列账户，前置与出口分别归 FreeAIControl、ClashCore 管。
+  - **ClashCore（独立卡片）**：`kind: clash`，统一管 01Code 的出口：可选**全部出口**或**指定插件**走本机混合端口（默认 `127.0.0.1:7890`），未命中的请求直连；订阅支持 Clash/Mihomo YAML 与 Base64 分享链接（VMess / VLESS / SS / Trojan），面板可拉取解析并显示节点。它只做配置与分流，协议由本机内核或用户自备的代理端口实现。名字带 `-ads` 的广告模型需要美国出口，因此**启用广告模型时 ClashCore 是必需依赖**，只用普通模型可以保持关闭。
+  - 接口与字段说明见 [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md)。
+- **网页**：`web_fetch` 抓取 http/https 页面并提取可读文本；`browser` 通过 Chrome DevTools Protocol 操控本机 Chrome/Edge，支持打开、读取、点击、输入、按键、截图和脚本执行。浏览器默认无头，传 `headless: false` 可显示窗口；截图保存在 `workspace/browser-shots`。
+- **并行**：同一批只读工具（读取/列目录/搜索/网页抓取）会并行执行，结果仍按调用顺序回填。
+- **审批**：普通模式在修改文件、执行命令或网页交互前询问；自主模式在执行命令或网页脚本前询问；完全访问不再询问，并允许访问工作区外的路径。
+- **停止**：执行中的方形按钮会中断流式读取、审批等待或后续工具批次；已经完成的文件修改不会回滚。
+- **工具卡片**：按工具类型显示图标、路径/命令摘要、状态和可展开的完整参数/输出；文件修改额外显示全宽增删预览。
+- **会话历史**：UI 记录和 Agent 上下文分别持久化，重启后可继续同一会话；工具结果与审批状态都会保留。
 
-当前官方 WebChannel 提供消息、配对和流式回复；没有原生工具审批往返协议。客户端保留扩展事件解析，但不会宣称官方运行时已提供完整工具时间线或桌面逐项审批。工具权限以 NullClaw 原生安全策略为准。
+## 内存优化
+
+- 中文字体改为只读内存映射，不再把 16–19 MB 字体文件复制进私有堆；UI 字体和粗体效果保持不变。
+- 图片纹理只保留当前会话；切换会话时释放其他会话的 GPU 纹理，切回时按路径懒加载。
+- UI 历史与 Agent 上下文改为借用式、紧凑字节序列化，避免保存时把整份历史克隆成 `serde_json::Value`；读取改为流式解析。
+- 侧栏不再每帧克隆会话列表。
+- 本机 Windows release 实测：启动后私有内存约 **69 MB**；Working Set 会随字体页/会话在约 **60–115 MB** 波动；优化前约 **158 MB / 183 MB**。数值会随会话、图片、浏览器和模型列表变化。
+
+## 网关广告与防伪
+
+- **广告弹窗**：客户端登录后请求 `GET /v1/client/ads`，在空闲时展示网关配置的广告；支持标题、正文、标签、CTA、主题色、权重、时间窗、最低版本、最大曝光次数和冷却时间。接口与生成提示词见 [`docs/ADS_API.md`](docs/ADS_API.md)。
+- **防伪调用**：客户端为模型/账户/模型列表/广告请求附加 Ed25519 设备签名、时间戳、nonce 和 body hash；配置 `CODING01_ATTEST_SECRET` 后会向网关 `/api/client/attest` 换取短期 attest token。网关可据此识别官方 01Code 调用并应用折扣/减免。完整协议、校验顺序和密钥配置见 [`docs/ATTESTATION.md`](docs/ATTESTATION.md)。
+- 未配置 attest 密钥时，客户端仍可正常使用，只是不会获得网关侧的“官方客户端”优惠标记。
+
+## 安全
+
+- 远程凭据只保存到系统凭据管理器，由网页登录颁发，仅本机可用。旧版配置中的明文 `token` / `ws_url` 会在启动时清理。
+- 网关地址固定为 `https://ai.gzmath.cn`，只允许 HTTPS；本地回环联调允许 HTTP。
+- 普通/自主模式的文件工具限制在工作区内，路径会先规范化并校验；`..`、符号链接和绝对路径都不能绕过。
+- 完全访问会跳过路径与审批限制，仅在可信本地环境使用。Shell 命令以当前用户权限执行，不是系统沙箱。
+- 浏览器 `eval` 可执行任意网页脚本，普通/自主模式会要求审批；浏览器使用独立 profile，退出客户端时结束由本客户端启动的浏览器进程。
+- 技能指令和技能配置会进入系统提示词并发送到网关/模型；只安装可信来源的技能，不要在技能配置中保存 API Key、密码或其他长期密钥。普通模式安装技能前会审批，安装后可在「插件与技能」页停用或卸载普通技能。插件凭据只存系统凭据管理器，并且只发送给 `provider.base_url` 指向的主机；对话内容会直接到达该主机，请只安装可信来源的插件。
+- 模型返回 401 时客户端提示重新登录；不会把凭据写入日志或对话历史。
+
+## 数据与调试
+
+配置、UI 历史、Agent 上下文与默认工作区都在**软件目录**下（整个文件夹拷走即迁移）：
+
+- `data/`：配置、历史、记忆、广告曝光、浏览器 profile
+- `workspace/`：默认工作区（新建工作区仍以用户选的文件夹为准）
+- `plugins/`、`skills/`、`fai/`、`clash/`：插件、技能、前置网关与可选内核
+
+软件目录不可写（例如装在 `Program Files`）时自动回退系统数据目录（Windows `%APPDATA%/01Code`、macOS `~/Library/Application Support/01Code`、Linux `$XDG_DATA_HOME/01Code`）。旧版本数据在系统目录时，首次启动会一次性搬到 `data/`，登录态与历史不丢。
+
+主要文件：
+
+- `config.json`：模型、访问模式、思考强度；不含明文凭据。
+- `history.json`：UI 对话记录，保留最近 100 个会话，写入前保留上一份有效快照。
+- `agent-history.json`：Agent 对话上下文，上限约 8 MiB，按会话保留最近 200 条消息。
+- `workspace/`：Agent 工作区与附件；附件上限 10 MiB，图片预览缩至 1024 像素。
+- `workspace/browser-shots/`：浏览器截图。
+- `browser-profile/`：浏览器 Skill 的独立 profile；退出客户端时关闭对应浏览器进程。
+- `ads.json`：广告曝光次数和最后展示时间。
+- `skills/`：已安装的技能，每个目录包含 `SKILL.md`，可选 `skill.json`（名称、描述、启用状态、版本、`config`、`config_schema`）。
+- `plugins/`：插件清单，每个子目录（或单个 JSON 文件）声明一个模型通道或一个宿主插件（`kind: fai` / `clash`）。格式见 [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md)。
+
+设置 `CODING01_HOME` 可以指定独立数据目录。调试模拟模式仅在显式设置 `CODING01_SIM=1` 时启用。
 
 ## 构建与验证
 
@@ -37,12 +92,36 @@ Lite AI Agent For 言灵中转.
 cd apps/client
 cargo build --release --locked
 cargo test --locked
-# 下载官方运行时并在本地模拟模型上验证完整消息链路
-cargo test --locked official_runtime_roundtrip -- --ignored --nocapture
+
+# 真机联调（需要系统凭据中已保存言灵中转令牌，默认忽略）
+cargo test live_agent_turn -- --ignored --nocapture
+cargo test live_agent_tool -- --ignored --nocapture
+cargo test live_agent_approval -- --ignored --nocapture
+cargo test live_agent_cancel -- --ignored --nocapture
+cargo test live_agent_skill -- --ignored --nocapture --test-threads=1
+cargo test live_models -- --ignored --nocapture
+
+# ZIP Skill 安装回归
+cargo test zip_install_roundtrip -- --ignored --nocapture --test-threads=1
+
+# 真实 Rust 项目修复 + 浏览器操控（需要本机 Chrome 或 Edge）
+cargo test live_project_repair -- --ignored --nocapture --test-threads=1
+cargo test live_agent_browser -- --ignored --nocapture --test-threads=1
+cargo test live_browser_controls_page -- --ignored --nocapture
 ```
 
-Windows 发布产物为 `target/release/coding01.exe`，Linux/macOS 为 `target/release/coding01`。Linux 需要桌面 Secret Service（例如 GNOME Keyring/KWallet）；凭据服务不可用时会明确报错，不会降级为明文保存。
+浏览器 Skill 需要本机安装 Chrome 或 Edge；未安装时工具会返回明确错误。`live_project_repair` 会在独立临时目录创建一个小型 Rust 项目，让 Agent 跑测试、修复实现并回归，不修改当前仓库。真机测试请逐个运行，避免共享数据目录或浏览器 profile 冲突。
 
-配置与受管运行时默认位于 Windows `%APPDATA%/01Code`、macOS `~/Library/Application Support/01Code` 或 Linux `$XDG_DATA_HOME/01Code`（默认 `~/.local/share/01Code`）。不会修改已有的 `~/.nullclaw`。设置 `CODING01_HOME` 可以指定独立数据目录。调试模拟模式仅在显式设置 `CODING01_SIM=1` 时启用。
+Windows 发布产物为 `target/release/coding01.exe`，Linux/macOS 为 `target/release/coding01`。
 
-NullClaw 更新保留一份 `.previous` 旧文件；复制失败会回滚文件替换。更新之后仍需验证新版本与本地配置的兼容性。窗口退出会停止本客户端启动的进程。
+完整发布包（含 `fai/` 与预置 `plugins/`、`skills/`）由 `apps/client/scripts/package.ps1` 生成：
+
+```powershell
+cd apps/client
+./scripts/package.ps1            # 构建 + 打包，产物在 dist/01Code-<版本>-windows-x86_64.zip
+./scripts/package.ps1 -SkipBuild # 复用已有 release 构建
+```
+
+打包时用 `coding01.exe --seed` 把默认插件与内置技能落成文件，再删掉运行期生成的 `data/`，所以解压即用；Release 工作流会在 tag 上自动产出同一个 zip。Linux 需要桌面 Secret Service（例如 GNOME Keyring/KWallet）；凭据服务不可用时会明确报错，不会降级为明文保存。
+
+模型能力、计费与上游可用性由言灵中转及其上游决定；上游返回 `渠道暂不可用` 时客户端会原样显示错误。
