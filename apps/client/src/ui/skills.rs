@@ -461,27 +461,19 @@ pub fn button(ui: &mut egui::Ui, label: &str, w: f32, h: f32, tone: Tone) -> egu
             border,
         ));
     }
-    // 居中的胶囊文字：按墨迹宽度定位，再走统一的光学居中。
+    // 文字位置只看 `rect`，与底色、描边无关。
     //
-    // 白底深字比深底白字在视觉上偏高约 2px（浅色笔画在深底上被抗锯齿"加粗"，
-    // 深色笔画在白底上显细、重心偏上）。这不是逐按钮的手调，而是按底色
-    // 给的统一规则：带边框（浅底）的按钮文字统一压 2px。
-    let visual_dy = if border == Stroke::NONE { 0.0 } else { 2.0 };
-    {
-        let font = Txt::Caption.font();
-        let w = p
-            .layout_no_wrap(label.to_string(), font.clone(), tx)
-            .size()
-            .x;
-        crate::widgets::draw_text_centered_y(
-            &p,
-            rect.center().x - w * 0.5,
-            rect.center().y + visual_dy,
-            label,
-            font,
-            tx,
-        );
-    }
+    // 曾给「带边框（浅底）」的按钮额外压 2px，理由是深色字在白底上显细、
+    // 重心偏上；实际效果是白底按钮比黄底低一截，三个分段按钮并排时很明显。
+    // 现在两种 tone 完全同基准：黄色怎么排，白色就怎么排。
+    crate::widgets::text_in_rect(
+        &p,
+        rect,
+        label,
+        Txt::Caption.font(),
+        tx,
+        crate::widgets::TextAlign::Center,
+    );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -802,12 +794,16 @@ pub fn show_page(ctx: &egui::Context, model: &mut Model) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // 右侧要给竖向滚动条留位置：`available_width()` 已经扣掉了
+                    // 滚动条，但居中算出来的 side 是左右对称的，内容右边界会贴着
+                    // 滚动条，看起来像「右边距比左边小」。
                     let total = ui.available_width();
                     let side = ((total - max_w) * 0.5).max(PAGE_PAD);
+                    let right = side + 8.0;
                     egui::Frame::none()
                         .inner_margin(egui::Margin {
                             left: side,
-                            right: side,
+                            right,
                             top: 14.0,
                             bottom: 24.0,
                         })

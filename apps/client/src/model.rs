@@ -494,7 +494,6 @@ impl Model {
         // 该工作区绑定过文件夹就切过去，后续工具调用与 Capy 挂载都用这个目录
         if let Some(dir) = crate::config::project_dir(workspace) {
             let _ = crate::agent::set_active_workspace(Some(&dir));
-            crate::capy::refresh_workspace();
         }
         self.history_dirty = true;
         self.settings.clear_status();
@@ -632,7 +631,6 @@ impl Model {
             .any(|s| s.sid == self.active_sid && s.workspace == name);
         if active_here {
             let _ = crate::agent::set_active_workspace(Some(dir));
-            crate::capy::refresh_workspace();
         }
         self.history_dirty = true;
     }
@@ -1478,8 +1476,6 @@ impl Model {
                 let _ = crate::agent::set_active_workspace(None);
             }
         }
-        // Capy 的工作目录跟着会话走
-        crate::capy::refresh_workspace();
         self.active_sid = sid.to_string();
         self.page = Page::Chat;
         self.model_picker_open = false;

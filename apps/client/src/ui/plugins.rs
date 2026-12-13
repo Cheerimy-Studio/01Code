@@ -1279,7 +1279,6 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
 fn fai_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     let installed = crate::capy::installed();
     let running = crate::capy::running();
-    let key_ok = plugins::has_key("capy");
     let ws = crate::agent::active_workspace().unwrap_or_else(crate::agent::workspace);
 
     card(ui, |ui| {
@@ -1287,20 +1286,6 @@ fn fai_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
         ui.horizontal_wrapped(|ui| {
             status_pill(ui, installed, "已安装", "未安装");
             status_pill(ui, running, "网关运行中", "网关未启动");
-            widgets::chip(
-                ui,
-                &format!("端口 {}", crate::capy::PORT),
-                widgets::Chip::Plain,
-            );
-            widgets::chip(
-                ui,
-                if key_ok {
-                    "本机密钥已生成"
-                } else {
-                    "密钥待生成"
-                },
-                widgets::Chip::Plain,
-            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if button(ui, "打开目录", 84.0, 26.0, Tone::Ghost).clicked() {
                     let d = crate::capy::dir();
@@ -1355,14 +1340,8 @@ fn fai_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     });
 
     card(ui, |ui| {
-        section_title(ui, "挂载的工作目录", "会话切换时自动同步给前置");
+        section_title(ui, "挂载的工作目录", "");
         path_box(ui, &ws.display().to_string());
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("完全访问下可读写整机，该目录仅作上下文告知模型。")
-                .size(Txt::Caption.size())
-                .color(t::FAINT),
-        );
     });
 }
 
@@ -1529,45 +1508,10 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
 fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     let mode = crate::clash::mode();
     let nodes = crate::clash::nodes();
-    let installed = crate::clash::core_installed();
 
     card(ui, |ui| {
-        section_title(
-            ui,
-            "出口代理",
-            "对全部出口或指定插件生效，未命中的请求保持直连",
-        );
-        ui.horizontal_wrapped(|ui| {
-            status_pill(
-                ui,
-                installed,
-                "内核已就位",
-                if installed {
-                    ""
-                } else {
-                    "用系统代理端口"
-                },
-            );
-            widgets::chip(
-                ui,
-                &format!("策略：{}", mode.label()),
-                if mode == crate::clash::Mode::Off {
-                    widgets::Chip::Plain
-                } else {
-                    widgets::Chip::Sky
-                },
-            );
-            widgets::chip(
-                ui,
-                &format!("{} 个节点", nodes.len()),
-                if nodes.is_empty() {
-                    widgets::Chip::Plain
-                } else {
-                    widgets::Chip::Green
-                },
-            );
-        });
-        ui.add_space(10.0);
+        section_title(ui, "出口代理", "");
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             for (m, label) in [
                 (crate::clash::Mode::Off, "关闭"),
@@ -1777,27 +1721,19 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
 }
 
 /// 状态胶囊：true 用绿色，false 用灰色（`off` 文案为空时只画绿色那个）。
+/// 状态小标签。统一走 `widgets::chip`（PillStyle 自绘）：
+/// 以前这里是 Frame + label，和同页其它 chip 的字号、内边距、垂直位置都对不上。
 fn status_pill(ui: &mut egui::Ui, on: bool, label_on: &str, label_off: &str) {
-    if !on & label_off.is_empty() {
+    if !on && label_off.is_empty() {
         return;
     }
-    let (bg, br, tx) = if on {
-        (t::GRN_CHIP_BG, t::GRN_CHIP_BR, t::GRN_CHIP_TX)
+    let text = if on { label_on } else { label_off };
+    let kind = if on {
+        widgets::Chip::Green
     } else {
-        (t::PANEL, t::BORDER, t::MUTED)
+        widgets::Chip::Plain
     };
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, br))
-        .rounding(999.0)
-        .inner_margin(egui::Margin::symmetric(9.0, 3.0))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(if on { label_on } else { label_off })
-                    .size(Txt::Caption.size())
-                    .color(tx),
-            );
-        });
+    widgets::chip(ui, text, kind);
 }
 
 /// 路径展示框：等宽字体、长路径自动换行。

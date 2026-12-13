@@ -197,16 +197,19 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
     // 两段文字共用同一条中线：用 galley 实测高度垂直居中，
     // 不用字号乘经验系数推算字形顶（那会让模型名比「最高」低 2~4px）。
     // 超长模型名用「…」省略，不再硬裁剪成半个字。
-    widgets::draw_text_centered_clipped(
+    // 与右侧「最高」用同一个绘制函数（draw_text_centered_y）：只要走同一套
+    // 补偿，两段文字的墨迹中心就必然落在同一条线上。
+    // 之前模型名用 clipped 版本，排版 job 的行盒高度与 no_wrap 略有差异，
+    // 文字看起来比「最高」高 1px。
+    let avail = (think_x - GAP - name_x).max(12.0);
+    let shown_name = widgets::ellipsize_tail(&p, &shown, &font, avail);
+    widgets::draw_text_centered_y(
         &p,
         name_x,
         rect.center().y,
-        &shown,
+        &shown_name,
         font.clone(),
         t::TEXT2,
-        // 实际可用宽度由布局决定（think_x 已按量好的宽度摆好），
-        // 这里给满即可；两者一致才不会出现「量 300、画 200」的错位。
-        (think_x - GAP - name_x).max(12.0),
     );
     // 「最高」与下拉箭头共用同一条上移后的中线：两者严格一起动，保证上下居中。
     // 线性箭头与方块字墨迹重心相对同排模型名略低，整体上移 0.3pt 才齐平。

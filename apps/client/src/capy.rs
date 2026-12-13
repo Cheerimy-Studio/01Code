@@ -190,15 +190,6 @@ pub fn running() -> bool {
     PROC.lock().map(|g| g.is_some()).unwrap_or(false)
 }
 
-/// 会话切换后把新的工作目录同步给 Capy（只在网关运行中写盘，避免无谓 IO）。
-pub fn refresh_workspace() {
-    if !running() {
-        return;
-    }
-    let ws = crate::agent::active_workspace().unwrap_or_else(crate::agent::workspace);
-    let _ = write_config(&ws.display().to_string());
-}
-
 /// 启动 FAI 前置网关（幂等）。
 pub fn start(workspace_root: &str) -> Result<(), String> {
     if running() {

@@ -160,6 +160,31 @@ pub fn txt_right(p: &Painter, x_right: f32, cy: f32, s: &str, kind: Txt, color: 
     w
 }
 
+/// 按宽度做尾部省略（保留前缀，用于模型名、路径这类「前面才是重点」的文本）。
+/// 返回可直接交给 `draw_text_centered_y` 的字符串——和普通文字走同一套绘制，
+/// 不会出现「省略版本比正常版本高 1px」。
+pub fn ellipsize_tail(p: &Painter, text: &str, font: &FontId, max_w: f32) -> String {
+    let w = |s: &str| {
+        p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    if w(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut keep = chars.len();
+    while keep > 1 {
+        let head: String = chars[..keep].iter().collect();
+        let cand = format!("{head}…");
+        if w(&cand) <= max_w {
+            return cand;
+        }
+        keep -= 1;
+    }
+    "…".to_string()
+}
+
 /// 单行省略版。
 pub fn txt_clipped(p: &Painter, x: f32, cy: f32, s: &str, kind: Txt, color: Color32, max_w: f32) {
     draw_text_centered_clipped(p, x, cy, s, kind.font(), color, max_w);
