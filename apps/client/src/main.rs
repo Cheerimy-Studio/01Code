@@ -989,6 +989,8 @@ fn seed_all() {
     crate::skills::ensure_builtins();
     crate::capy::seed();
     crate::clash::seed();
+    // 已配好账户的话，后台把 FAI 前置拉起来：用户切到 Capy 模型就能直接聊
+    std::thread::spawn(crate::capy::warm_up);
 }
 
 impl Drop for App {

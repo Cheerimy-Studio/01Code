@@ -133,13 +133,38 @@ fn render_yaml(workspace_root: &str) -> String {
         let esc = workspace_root.replace('\\', "/");
         out.push_str(&format!("workspace_root: \"{esc}\"\n"));
     }
+    // 只有在「代理真的可用」时才写订阅：
+    // FAI 拿到 subscription_url 会先去建代理出口，一旦内核缺失或订阅不可达，
+    // 整个 Capy 插件初始化失败，`/v1/models` 直接返回空数组——
+    // 表现就是「账户配好了却一个模型都没有」。直连时至少能拿到免费模型。
     let sub = subscription_source();
-    if !sub.trim().is_empty() {
+    if !sub.trim().is_empty() && clash_ready() {
         out.push_str(&format!("subscription_url: \"{}\"\n", sub.trim()));
         out.push_str(&format!("route: {}\n", crate::clash::route()));
         out.push_str("refresh_seconds: 3600\n");
     }
     out
+}
+
+/// 代理出口是否真的能用：内核就位，或本机已有混合端口在监听。
+fn clash_ready() -> bool {
+    if crate::clash::core_installed() {
+        return true;
+    }
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], 7890)),
+        std::time::Duration::from_millis(200),
+    )
+    .is_ok()
+}
+
+/// 给面板用：订阅已填但出口不可用时的提示（None = 没有隐患）。
+pub fn proxy_hint() -> Option<&'static str> {
+    let sub = subscription_source();
+    if sub.trim().is_empty() || clash_ready() {
+        return None;
+    }
+    Some("已填订阅但未检测到 Clash 内核或本机代理端口：广告模型依赖美国出口，暂不可用；其余免费模型仍可直连")
 }
 
 /// 把当前配置写进 capy.yml（工作目录随会话变化）。
@@ -194,20 +219,83 @@ pub fn start(workspace_root: &str) -> Result<(), String> {
     let key = api_key();
     // 凭据写进系统凭据管理器，插件路由（Bearer）直接取用
     let _ = crate::plugins::save_key("capy", &key);
-    let child = Command::new(host_exe())
-        .current_dir(dir())
+    let mut cmd = Command::new(host_exe());
+    cmd.current_dir(dir())
         .arg(PORT.to_string())
         .arg(&key)
         .arg("127.0.0.1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("启动 FAI 失败：{e}"))?;
+        .stderr(Stdio::null());
+    // Windows：CREATE_NO_WINDOW，避免 FreeAIControl 控制台窗口抢焦点。
+    // 它只是本机转发进程，用户不需要看见。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = cmd.spawn().map_err(|e| format!("启动 FAI 失败：{e}"))?;
     if let Ok(mut g) = PROC.lock() {
         *g = Some(child);
     }
     Ok(())
+}
+
+/// 本机端点是否真的能应答（进程在 ≠ 端口通了，比如还在初始化或已崩溃）。
+pub fn healthy() -> bool {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+    let Ok(mut s) = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], PORT)),
+        Duration::from_millis(400),
+    ) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+    let req = format!(
+        "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+        api_key()
+    );
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    match s.read(&mut buf) {
+        Ok(n) if n >= 5 => buf.starts_with(b"HTTP/"),
+        _ => false,
+    }
+}
+
+/// 当前模型属于 Capy 通道时，确保前置网关在跑（幂等、失败不阻断回合）。
+///
+/// 之前只在插件面板点按钮才启动，配好账户直接聊天就会连不上本机端点。
+pub fn ensure_for(model_id: &str) {
+    if !model_id.starts_with("capy/") {
+        return;
+    }
+    if healthy() {
+        return;
+    }
+    if accounts().is_empty() {
+        return;
+    }
+    // 已有子进程但端口不通：先杀掉重启
+    if running() {
+        stop();
+    }
+    let ws = crate::agent::active_workspace().unwrap_or_else(crate::agent::workspace);
+    let _ = start(&ws.display().to_string());
+}
+
+/// 启动时预热：有账户就在后台把网关拉起来，用户切到 Capy 模型即可用。
+pub fn warm_up() {
+    if accounts().is_empty() || healthy() {
+        return;
+    }
+    let ws = crate::agent::active_workspace().unwrap_or_else(crate::agent::workspace);
+    let _ = start(&ws.display().to_string());
 }
 
 /// 停止 FAI 前置网关。

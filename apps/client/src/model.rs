@@ -1220,6 +1220,9 @@ impl Model {
         if display.is_empty() && self.pending.is_empty() {
             return;
         }
+        // 走 Capy 通道时确保本机前置网关在线（幂等，失败不阻断本次提交，
+        // 真正的连接错误会在回合里作为报错卡显示出来）
+        crate::capy::ensure_for(&self.settings.model);
         if self.active_sid.is_empty() {
             self.new_task();
         }
@@ -1429,13 +1432,30 @@ impl Model {
         let sid = self.active_sid.clone();
         if let Some(list) = self.transcripts.get_mut(&sid) {
             for item in list.iter_mut() {
-                if let Item::Approval(a) = item {
-                    if a.responded.is_none() {
-                        a.responded = Some(false);
+                match item {
+                    Item::Approval(a) if a.responded.is_none() => a.responded = Some(false),
+                    // 执行中的工具直接标成失败，界面上的转圈立刻停
+                    Item::Tool(t) if matches!(t.state, ToolState::Pending | ToolState::Running) => {
+                        t.state = ToolState::Err;
+                        if t.meta.is_empty() {
+                            t.meta = "已停止".into();
+                        }
                     }
+                    // 流式中的助手消息收尾，避免一直显示「正在输入」
+                    Item::Ai(s) if !s.done => {
+                        s.done = true;
+                        s.typed = s.text.chars().count();
+                    }
+                    _ => {}
                 }
             }
         }
+        // 本地先复位：真正的停止要等后端在下个数据块返回时发现取消标记，
+        // 若模型正在思考、迟迟不吐字，只靠后端会看起来「点了没反应」。
+        self.turn_busy.remove(&sid);
+        self.running = self.running.saturating_sub(1);
+        self.streaming = false;
+        self.settings.busy = false;
         self.outbox.push(InMsg::Cancel { sid });
     }
 

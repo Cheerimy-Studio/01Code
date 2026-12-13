@@ -29,6 +29,16 @@ $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Ma
 $name = "01Code-$ver-windows-x86_64"
 $pkg = Join-Path $OutDir $name
 
+# 目标目录里可能有用户自己的 data/（配置、账户、历史）。打包只换程序本体：
+# 先把它挪出去，压缩完再放回来。否则一次打包就把用户配置清空了。
+$dataBackup = Join-Path $OutDir ".data-backup"
+if (Test-Path $dataBackup) {
+    [System.IO.Directory]::Delete((Resolve-Path $dataBackup).Path, $true)
+}
+if (Test-Path (Join-Path $pkg "data")) {
+    Move-Item (Join-Path $pkg "data") $dataBackup
+}
+
 # 用 .NET 的目录删除而不是 Remove-Item：后者在启用了批量删除拦截的
 # 环境里会被拦下（dist 下子项超过阈值），导致整个打包中断。
 if (Test-Path $pkg) {
@@ -77,3 +87,9 @@ $zip = Join-Path $OutDir "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $pkg "*") -DestinationPath $zip -Force
 Write-Output ("package: {0}" -f (Resolve-Path $zip).Path)
+
+# 把用户 data/ 放回目录（不进 zip）
+if ($null -ne $dataBackup -and (Test-Path $dataBackup)) {
+    Move-Item $dataBackup (Join-Path $pkg "data") -Force
+    Write-Output "kept user data/ (excluded from zip)"
+}

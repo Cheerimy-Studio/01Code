@@ -1385,13 +1385,6 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
         });
         ui.add_space(8.0);
 
-        if accounts.is_empty() {
-            ui.label(
-                RichText::new("还没有账户，添加一个即可开始。")
-                    .size(Txt::Caption.size())
-                    .color(t::FAINT),
-            );
-        }
         let mut remove: Option<usize> = None;
         for (i, a) in accounts.iter().enumerate() {
             let (r, resp) =
@@ -1399,13 +1392,38 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
             if resp.hovered() {
                 ui.painter().rect_filled(r, Rounding::same(7.0), t::HOVER);
             }
-            let shown = mask_cookie(a);
-            crate::widgets::txt(
-                &ui.painter_at(r),
-                r.left() + 10.0,
+            let pr = ui.painter_at(r);
+            // 序号用圆形徽章（米底棕字），和「如何取 Cookie」弹窗里的步骤编号同一形态
+            let badge =
+                Rect::from_center_size(Pos2::new(r.left() + 13.0, r.center().y), Vec2::splat(18.0));
+            pr.add(Shape::circle_filled(badge.center(), 9.0, t::GOLD_CHIP_BG));
+            crate::widgets::text_in_rect(
+                &pr,
+                badge,
+                &format!("{}", i + 1),
+                Txt::Micro.font(),
+                t::GOLD_CHIP_TX,
+                crate::widgets::TextAlign::Center,
+            );
+            // Cookie 占行宽的 80%（右边界硬性限制），超出中间省略
+            let body = a.strip_prefix("__client=").unwrap_or(a);
+            let text_x = badge.right() + 8.0;
+            // 80% 以这一行的实际右边界为基准（Frame 的 max_rect 会给出窗口级
+            // 宽度，用它算会一路画到卡片边缘）
+            // 行 rect 的宽度取的是父级可用宽（比卡片内容区宽约 1.23 倍），
+            // 0.65 × 行宽 ≈ 卡片宽度的 80%（截图逐像素标定）。
+            let limit = r.left() + r.width() * 0.65;
+            let max_w = (limit - text_x).max(60.0);
+            let font = Txt::Caption.font();
+            let shown = mid_ellipsis(&pr, body, &font, max_w);
+            // 裁剪兜底：即使省略算法估宽有偏差，也不会画过 80% 这条线
+            let clip = Rect::from_min_max(Pos2::new(text_x, r.top()), Pos2::new(limit, r.bottom()));
+            crate::widgets::draw_text_centered_y(
+                &pr.with_clip_rect(clip),
+                text_x,
                 r.center().y,
-                &format!("账户 {} · {}", i + 1, shown),
-                crate::widgets::Txt::Caption,
+                &shown,
+                font,
                 t::TEXT2,
             );
             let del = Rect::from_center_size(
@@ -1435,14 +1453,7 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
         }
 
         ui.add_space(6.0);
-        field(
-            ui,
-            "添加账户",
-            "粘贴 __client 的值",
-            &mut s.capy_cookie,
-            "capy-cookie",
-            true,
-        );
+        field(ui, "添加账户", "", &mut s.capy_cookie, "capy-cookie", true);
         ui.add_space(2.0);
         if button(ui, "添加账户", 92.0, 28.0, Tone::Primary).clicked() {
             let v = s.capy_cookie.trim().to_string();
@@ -1505,6 +1516,11 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 s.open("clashcore");
             }
         });
+        // 订阅填了但出口不可用时明确说出来，避免「配好了却没模型」的困惑
+        if let Some(hint) = crate::capy::proxy_hint() {
+            ui.add_space(4.0);
+            widgets::chip(ui, hint, widgets::Chip::Plain);
+        }
     });
 }
 
@@ -1802,7 +1818,37 @@ fn path_box(ui: &mut egui::Ui, path: &str) {
         });
 }
 
+/// 按可用宽度做**中间**省略：保留头尾，中间用 `...`。
+///
+/// 比尾部省略更适合 Cookie/路径这类标识——两端都带着账户或文件信息。
+fn mid_ellipsis(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> String {
+    let w = |s: &str| {
+        p.layout_no_wrap(s.to_string(), font.clone(), t::TEXT2)
+            .size()
+            .x
+    };
+    if w(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    // 从头尾各保留一部分，二分收敛到刚好放得下
+    let mut keep = n / 2;
+    while keep > 2 {
+        let head: String = chars[..keep].iter().collect();
+        let tail: String = chars[n - keep..].iter().collect();
+        let cand = format!("{head}...{tail}");
+        if w(&cand) <= max_w {
+            return cand;
+        }
+        keep -= 1;
+    }
+    let head: String = chars[..1].iter().collect();
+    format!("{head}...")
+}
+
 /// Cookie 打码：只留下能辨认出是哪个账户的前后几位。
+#[allow(dead_code)]
 fn mask_cookie(c: &str) -> String {
     let body = c.strip_prefix("__client=").unwrap_or(c);
     let n = body.chars().count();
@@ -1837,14 +1883,19 @@ fn empty(ui: &mut egui::Ui) {
 }
 
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // 宽度要在进 Frame 之前定：Frame 内 `available_width()` 会返回父级（窗口）
+    // 宽度，比卡片内容区宽一大截——按它排版，卡片里的「80% 宽度」「右对齐」
+    // 全部会算错，元素一路画到卡片边缘。
+    const PAD: f32 = 16.0;
+    let content_w = (ui.available_width() - PAD * 2.0).max(80.0);
     egui::Frame::none()
         .fill(t::WHITE)
         .stroke(Stroke::new(1.0_f32, t::BORDER))
         .rounding(Rounding::same(12.0))
-        .inner_margin(egui::Margin::symmetric(16.0, 13.0))
+        .inner_margin(egui::Margin::symmetric(PAD, 13.0))
         .show(ui, |ui| {
             // Frame 默认按内容收缩，这里强制撑满，同页卡片才能左右对齐
-            ui.set_width(ui.available_width());
+            ui.set_width(content_w);
             let out = add(ui);
             ui.add_space(1.0);
             out

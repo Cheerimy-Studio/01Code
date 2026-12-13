@@ -260,9 +260,9 @@ fn builtins() -> Vec<Value> {
                 "tools": true,
                 "console_url": "https://capy.ai",
                 "models": [
-                    {"id": "deepseek-v4.1-flash-ads", "label": "DeepSeek V4.1 Flash (免费)", "free": true, "ctx": 131072},
-                    {"id": "glm-5.3-flash-ads", "label": "GLM-5.3-Flash (免费)", "free": true, "ctx": 131072},
-                    {"id": "particle-1", "label": "Particle-1 (免费)", "free": true, "ctx": 131072}
+                    {"id": "deepseek/deepseek-v4.1-flash-ads", "label": "DeepSeek V4.1 Flash (免费)", "free": true, "ctx": 131072},
+                    {"id": "glm/glm-5.3-flash-ads", "label": "GLM-5.3-Flash (免费)", "free": true, "ctx": 131072},
+                    {"id": "particle/particle-1", "label": "Particle-1 (免费)", "free": true, "ctx": 131072}
                 ]
             }
         }),
