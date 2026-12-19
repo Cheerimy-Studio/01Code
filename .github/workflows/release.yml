@@ -77,7 +77,9 @@ jobs:
           path: apps/client/dist/*.zip
           if-no-files-found: error
   release:
-    needs: binaries
+    # 必须等 package-windows：完整发布包（zip）与单文件二进制一起挂到 Release。
+    # 只等 binaries 会让 release 先于 zip 产出，导致 Release 里只有裸二进制。
+    needs: [binaries, package-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
