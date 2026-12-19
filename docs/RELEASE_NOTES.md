@@ -1,3 +1,15 @@
+# 01Code 0.0.4 Beta（2026-12-19）
+
+在 0.0.3 基础上继续修复字体/渲染稳定性问题：
+
+- **内置字体**：界面正文 Noto Sans SC Regular、标题 Noto Sans SC Bold、AI 正文 Noto Serif SC Regular、等宽 JetBrains Mono 全部编进程序（SIL OFL 1.1，许可证随包放在 `licenses/`），不再扫描系统字体目录。换机器、换系统语言、系统字体被精简或替换，字宽、行高与换行位置都不变。
+- **与 HTML 同源的光学居中**：居中偏移不再用经验系数、也不读位图，而是用 ttf-parser 从内置字体文件读取参考字「国H」的矢量轮廓包围盒，按「galley 实际基线 + 轮廓中心」定位。同一行里的标题、中文、拉丁字母、徽标共用一条视觉中线，不随 DPI 缩放或栅格化精度变化。
+- **输入框固定行高**：文本输入框每行 19pt 写死（对应浏览器 textarea 的 line-height），多行换行、光标与滚动位置稳定。
+- **FreeAIControl 本地备注**：FreeAIControl 插件面板新增「本地备注」编辑区，只保存在本机 `config.json` 的 `fai_note`，不写进插件清单、不随发布包分发；FreeAIControl 插件描述保持「多模型反代聚合前置网关（01Code 版，随包发布）：为 01Code 设计。」，其余界面文案不变。
+- 验证：`cargo fmt --check`、`cargo clippy --tests -D warnings`、`cargo test`（104 通过）、`cargo build --release --locked` 与 Windows 打包脚本均通过。
+
+---
+
 # 01Code 0.0.3 Beta（2026-12-19）
 
 ## 渲染与字体：不再依赖系统字体

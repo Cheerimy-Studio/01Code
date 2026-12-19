@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::sync::OnceLock;
-pub const CLIENT: &str = "01Code/0.0.3";
+pub const CLIENT: &str = "01Code/0.0.4";
 fn build(proxy: Option<&str>) -> Result<reqwest::blocking::Client, String> {
     let mut b = reqwest::blocking::Client::builder()
         // 慢网络/移动网络下 30s 容易在首包前超时；连接与总超时分开设置
