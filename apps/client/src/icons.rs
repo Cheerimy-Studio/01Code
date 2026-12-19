@@ -33,7 +33,7 @@ pub fn folder(p: &Painter, c: Pos2, s: f32, color: Color32) {
     // 页签占掉上方 s*0.16，主体下移 s*0.08 后整体墨迹范围是 ±0.42s，关于 c 对称
     let r = Rect::from_center_size(c + Vec2::new(0.0, s * 0.08), Vec2::new(w, h));
     let stroke = Stroke::new(1.5_f32, color);
-    p.add(Shape::rect_stroke(r, Rounding::same(2.5), stroke));
+    crate::widgets::stroke_rect_w(p, r, 2.5, 1.5, color);
     let tab_top = r.top() - s * 0.16;
     let tab_right = r.left() + w * 0.42;
     p.add(Shape::line_segment(
@@ -193,11 +193,7 @@ pub fn sparkle(p: &Painter, c: Pos2, s: f32, color: Color32) {
 pub fn terminal(p: &Painter, c: Pos2, s: f32, color: Color32) {
     let c = c + Vec2::new(0.0, ICON_DY);
     let r = Rect::from_center_size(c, Vec2::new(s, s * 0.8));
-    p.add(Shape::rect_stroke(
-        r,
-        Rounding::same(3.0),
-        Stroke::new(1.3_f32, color),
-    ));
+    crate::widgets::stroke_rect_w(p, r, 3.0, 1.3, color);
     p.add(Shape::line(
         vec![
             Pos2::new(r.left() + s * 0.2, r.center().y - s * 0.13),
@@ -307,16 +303,8 @@ pub fn copy(p: &Painter, c: Pos2, s: f32, color: Color32) {
     let w = s * 0.48;
     let back = Rect::from_min_size(Pos2::new(c.x - s * 0.36, c.y - s * 0.36), Vec2::new(w, w));
     let front = Rect::from_min_size(Pos2::new(c.x - s * 0.12, c.y - s * 0.12), Vec2::new(w, w));
-    p.add(Shape::rect_stroke(
-        back,
-        Rounding::same(1.8),
-        Stroke::new(1.3_f32, color),
-    ));
-    p.add(Shape::rect_stroke(
-        front,
-        Rounding::same(1.8),
-        Stroke::new(1.3_f32, color),
-    ));
+    crate::widgets::stroke_rect_w(p, back, 1.8, 1.3, color);
+    crate::widgets::stroke_rect_w(p, front, 1.8, 1.3, color);
 }
 
 /// 三点更多

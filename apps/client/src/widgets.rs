@@ -2,8 +2,11 @@
 #![allow(dead_code)]
 
 use eframe::egui::{
-    self, Color32, FontId, Painter, Pos2, Rect, Rounding, Sense, Shape, Stroke, Ui, Vec2,
+    self, Color32, FontFamily, FontId, Painter, Pos2, Rect, Rounding, Sense, Shape, Stroke, Ui,
+    Vec2,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use crate::theme as t;
 
@@ -16,13 +19,21 @@ pub enum Chip {
     BlueOutline,
 }
 
+impl Chip {
+    /// 胶囊配色（底 / 边 / 字）。自绘场景与 `chip()` 共用这一份，
+    /// 避免两处各写一套色值对不上。
+    pub fn colors(self) -> (Color32, Color32, Color32) {
+        match self {
+            Chip::Sky => (t::SKY_CHIP_BG, t::SKY_CHIP_BR, t::SKY_CHIP_TX),
+            Chip::Green => (t::GRN_CHIP_BG, t::GRN_CHIP_BR, t::GRN_CHIP_TX),
+            Chip::Plain => (t::PANEL, t::BORDER, t::MUTED),
+            Chip::BlueOutline => (t::WHITE, t::SKY, t::SKY),
+        }
+    }
+}
+
 pub fn chip(ui: &mut Ui, text: &str, kind: Chip) {
-    let (bg, br, tx) = match kind {
-        Chip::Sky => (t::SKY_CHIP_BG, t::SKY_CHIP_BR, t::SKY_CHIP_TX),
-        Chip::Green => (t::GRN_CHIP_BG, t::GRN_CHIP_BR, t::GRN_CHIP_TX),
-        Chip::Plain => (t::PANEL, t::BORDER, t::MUTED),
-        Chip::BlueOutline => (t::WHITE, t::SKY, t::SKY),
-    };
+    let (bg, br, tx) = kind.colors();
     // 自绘而不是 Frame + label：egui 的 label 行高随字号变，
     // Frame 的 margin 又额外撑高，胶囊比同排标题高出 1~2px，
     // 于是「新会话 + 默认工作区」这类组合总有一个显得偏上。
@@ -47,15 +58,76 @@ pub fn chip(ui: &mut Ui, text: &str, kind: Chip) {
 //
 // 文字与图标因此共用同一个几何中心，不可能再出现一行里图标和文字差 1~2px。
 
-/// 文字墨迹中心相对「行盒中心」的偏移（负数 = 需要上移）。
-///
-/// 成因单一：egui 的 galley 高度 = ascent + descent，descent（下行部）
-/// 对中文几乎没有墨迹，所以按行盒居中会让墨迹整体偏下，且偏移量随字号线性增长。
-/// 偏移 ≈ 0.16 × 字号（12.5px 上实测 2.0px）。按字号算而不是写死常量，
-/// 大字号标题和小字号标签才能同时对齐。
-/// 系数 0.06 是实测标定结果：用「基准线截图」比对底栏（12px）、侧栏会话行（13px）、
-/// 工具行（12.5px）三处的墨迹中心，取使各处残差都在 ±0.3px 内的值。
-/// 0.16 会让小字号整体偏高约 1px，0.10 仍偏高 0.5px。
+// ─────────── 光学居中：读真实字形墨迹，不再靠系数猜 ───────────
+//
+// 浏览器里不会遇到「徽标比标题低半格」，原因是它按字体度量给每一行同一个
+// 行盒基线：同一字号下，CJK、拉丁大写、数字的墨迹天然落在同一条中线上。
+// egui 只给 galley 的行盒高度，不直接暴露 ascent/descent，过去我们用
+// `-0.06 × 字号` 这个经验系数去猜「墨迹中心比行盒中心低多少」——字号一变、
+// 字体一换就偏。
+//
+// egui 的 galley 里每个 glyph 都带 `uv_rect`（真实字形位图在纹理里的偏移
+// 与尺寸，单位 pt）。下面直接从参考字 `国H` 的 glyph 计算真实墨迹中心，
+// 并按 (字体族, 字号, 缩放) 缓存；所有文字共用同一个参考墨迹中心 →
+// 同一行里的标题、徽标、CJK、拉丁永远共用同一条视觉中线。
+//
+// 用固定参考字而不是每段文字自己的墨迹：后者会让带下伸部（g/p/y）的
+// 文字基线比不带的高，同一列表里重的名字反而上下跳。
+
+thread_local! {
+    /// (字体族, 字号 bits, pixels_per_point bits) → 参考字墨迹中心距 galley 顶的偏移
+    static REF_INK_CENTER: RefCell<HashMap<(FontFamily, u32, u32), f32>> =
+        RefCell::new(HashMap::new());
+}
+
+/// 参考字：一个常用汉字 + 一个大写拉丁字母。两族墨迹并集的重心就是
+/// 中文与西文混排时的视觉中线。
+const OPTICAL_REF: &str = "国H";
+
+/// galley 内所有可见字形的真实墨迹包围盒（相对 galley 左上角）。
+/// 空白、换行和缺失字形（uv_rect 为空）不参与计算。
+fn ink_bounds(gal: &egui::Galley) -> Option<Rect> {
+    let mut b = Rect::NOTHING;
+    for row in &gal.rows {
+        for g in &row.glyphs {
+            if g.chr.is_whitespace() || g.uv_rect.is_nothing() {
+                continue;
+            }
+            let min = g.pos + g.uv_rect.offset;
+            let r = Rect::from_min_size(min, g.uv_rect.size);
+            if r.is_finite() && r.width() > 0.0 && r.height() > 0.0 {
+                b = b.union(r);
+            }
+        }
+    }
+    (b.is_finite() && b.height() > 0.0).then_some(b)
+}
+
+/// 参考字的墨迹中心相对 galley 顶部的距离（pt）。失败时回落到经验值。
+fn ref_ink_center(p: &Painter, font: &FontId, gal_h: f32) -> f32 {
+    let ppp = p.ctx().pixels_per_point();
+    let key = (font.family.clone(), font.size.to_bits(), ppp.to_bits());
+    if let Some(v) = REF_INK_CENTER.with(|c| c.borrow().get(&key).copied()) {
+        return v;
+    }
+    let gal = p.layout_no_wrap(OPTICAL_REF.to_string(), font.clone(), Color32::WHITE);
+    let center = ink_bounds(&gal)
+        .map(|b| b.center().y)
+        .filter(|v| v.is_finite() && *v > 0.0 && *v < gal_h.max(1.0) * 2.0)
+        .unwrap_or(gal.size().y * 0.5 - text_optical_dy("", font.size));
+    REF_INK_CENTER.with(|c| {
+        c.borrow_mut().insert(key, center);
+    });
+    center
+}
+
+/// 把一段文字以 `cy` 为视觉中线画出来时，galley 顶边应放在 `cy - 该值`。
+fn optical_center_from_top(p: &Painter, font: &FontId, gal_h: f32) -> f32 {
+    ref_ink_center(p, font, gal_h)
+}
+
+/// 经验回退：没有 Painter 可量测时（如 `mid_of`）用字号估的墨迹上移量。
+/// 实际绘制全部走 `ref_ink_center` 的真实字形度量，不再使用这个系数。
 pub fn text_optical_dy(_text: &str, size: f32) -> f32 {
     -(size * 0.06).clamp(0.6, 1.8)
 }
@@ -204,10 +276,9 @@ pub fn draw_text_centered_y(
     font: FontId,
     color: Color32,
 ) -> f32 {
-    let size = font.size;
-    let gal = p.layout_no_wrap(text.to_string(), font, color);
+    let gal = p.layout_no_wrap(text.to_string(), font.clone(), color);
     let w = gal.size().x;
-    let y = cy + text_optical_dy(text, size) - gal.size().y * 0.5;
+    let y = cy - optical_center_from_top(p, &font, gal.size().y);
     p.galley(Pos2::new(x, y), gal, color);
     w
 }
@@ -221,7 +292,6 @@ pub fn text_in_rect(
     color: Color32,
     align: TextAlign,
 ) -> f32 {
-    let size = font.size;
     let gal = p.layout_no_wrap(text.to_string(), font.clone(), color);
     let w = gal.size().x;
     let x = match align {
@@ -229,7 +299,7 @@ pub fn text_in_rect(
         TextAlign::Right => rect.right() - w,
         TextAlign::Center => rect.center().x - w * 0.5,
     };
-    let y = rect.center().y + text_optical_dy(text, size) - gal.size().y * 0.5;
+    let y = rect.center().y - optical_center_from_top(p, &font, gal.size().y);
     p.galley(Pos2::new(x, y), gal, color);
     w
 }
@@ -356,14 +426,47 @@ pub fn draw_text_centered_clipped(
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
-    let size = job
-        .sections
-        .first()
-        .map(|s| s.format.font_id.size)
-        .unwrap_or(12.0);
-    let gal = p.layout_job(job);
-    let y = cy + text_optical_dy(text, size) - gal.size().y * 0.5;
+    let (font, gal) = {
+        let font = job
+            .sections
+            .first()
+            .map(|s| s.format.font_id.clone())
+            .unwrap_or_else(|| FontId::proportional(12.0));
+        let gal = p.layout_job(job);
+        (font, gal)
+    };
+    let y = cy - optical_center_from_top(p, &font, gal.size().y);
     p.galley(Pos2::new(x, y), gal, color);
+}
+
+/// 统一的圆角描边：描边以 rect 边界为中心向两侧铺 0.5px，若直接用原始 rect，
+/// 外圈半像素会被 `painter_at(rect)` 裁掉（表现为边框缺一条/变细）。
+/// 所有自绘描边都走这里：内缩 0.5px，圆角同步减 0.5。
+pub fn stroke_rect(p: &Painter, rect: Rect, rounding: f32, color: Color32) {
+    stroke_rect_w(p, rect, rounding, 1.0, color);
+}
+
+/// 同 `stroke_rect`，可指定线宽（线宽 w 时内缩 w/2）。
+pub fn stroke_rect_w(p: &Painter, rect: Rect, rounding: f32, width: f32, color: Color32) {
+    let inset = (width * 0.5).max(0.0);
+    p.add(Shape::rect_stroke(
+        rect.shrink(inset),
+        Rounding::same((rounding - inset).max(0.0)),
+        Stroke::new(width, color),
+    ));
+}
+
+/// 在 `rect` 内铺满底色并描边（带填充的卡片/输入框），描边同样内缩半个线宽。
+pub fn filled_stroke_rect(
+    p: &Painter,
+    rect: Rect,
+    rounding: f32,
+    fill: Color32,
+    width: f32,
+    color: Color32,
+) {
+    p.add(Shape::rect_filled(rect, Rounding::same(rounding), fill));
+    stroke_rect_w(p, rect, rounding, width, color);
 }
 
 pub fn lerp(a: Color32, b: Color32, k: f32) -> Color32 {

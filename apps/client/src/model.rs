@@ -226,6 +226,11 @@ pub struct Model {
     pub demo: bool,
     /// 输入卡面板的实测高度（上一帧量到的高度，下一帧沿用）
     pub composer_h: f32,
+    /// 输入框本轮实际占用的滚动区高度（用于和下一帧预测值对账）
+    pub composer_input_h: f32,
+    /// 输入卡除输入框外的固定高度（面板边距/附件/底栏等），实测后缓存，
+    /// 下一帧用「固定高度 + 实测文本换行高度」提前算出面板高度，避免滞后一帧的跳动。
+    pub composer_overhead: Option<f32>,
     streaming: bool,
     running: usize,
     /// 正在执行完整回合的会话（含工具之间等待模型的间隙）
@@ -296,6 +301,8 @@ impl Model {
             queue: Vec::new(),
             demo: false,
             composer_h: 114.0,
+            composer_input_h: 0.0,
+            composer_overhead: None,
             streaming: false,
             running: 0,
             turn_busy: std::collections::HashSet::new(),

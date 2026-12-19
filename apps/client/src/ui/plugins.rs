@@ -100,6 +100,14 @@ impl PluginsState {
         self.key_visible = false;
         self.probe_result = None;
         self.confirm_clear = false;
+        // ClashCore 草稿只在进入面板时从配置读一次。以前写在 panel 的
+        // 「为空就回填」里，用户清空输入框想重输时下一帧就被旧值顶回来，
+        // 表现为「删不干净 / 打不了字」。
+        if id == "clashcore" {
+            self.clash_sub = crate::clash::subscription();
+            self.clash_endpoint = crate::clash::endpoint();
+            self.clash_route = crate::clash::route();
+        }
     }
 
     pub fn back(&mut self) {
@@ -380,25 +388,28 @@ pub(super) fn fmt_ctx_num(n: u64) -> String {
 
 /// 一个带标签的输入行：标签在上、输入框在下，宽度撑满。
 fn field(ui: &mut egui::Ui, label: &str, hint: &str, buf: &mut String, id: &str, mono: bool) {
-    ui.label(RichText::new(label).size(Txt::Label.size()).color(t::TEXT2));
+    // 标签用自绘文字行（视觉中线与卡片内其它文字一致），不再用 ui.label。
+    text_row(ui, label, Txt::Label, t::TEXT2);
     if !hint.is_empty() {
-        ui.label(RichText::new(hint).size(Txt::Micro.size()).color(t::FAINT));
+        text_row(ui, hint, Txt::Caption, t::FAINT);
     }
-    ui.add_space(3.0);
+    ui.add_space(2.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
     let focused = ui.memory(|m| m.has_focus(egui::Id::new(id)));
     ui.painter().rect(
-        rect,
-        Rounding::same(9.0),
+        rect.shrink(0.5),
+        Rounding::same(8.5),
         t::WHITE,
         Stroke::new(1.0_f32, if focused { t::ACCENT } else { t::BORDER }),
     );
+    // 输入框整高居中：容器给满高度交给 `Align::Center`，文字随字号/DPI 变化也稳居中
+    // （原来上下各 shrink 6px，字号一变大文字就贴顶）。
     let mut child = ui.child_ui(
-        rect.shrink2(Vec2::new(10.0, 6.0)),
+        rect.shrink2(Vec2::new(10.0, 0.0)),
         Layout::left_to_right(Align::Center),
     );
     // 说明文字已经画在输入框上方，框内不再放同样的 hint，
-    // 否则会出现「说明句以灰色占位符形式重复一遍」的观感。
+    // 否则会出现「说明句以灰占位符形式重复一遍」的观感。
     let edit = egui::TextEdit::singleline(buf)
         .id(egui::Id::new(id))
         .desired_width(child.available_width())
@@ -410,7 +421,7 @@ fn field(ui: &mut egui::Ui, label: &str, hint: &str, buf: &mut String, id: &str,
         })
         .text_color(t::TEXT);
     child.add(edit);
-    ui.add_space(9.0);
+    ui.add_space(6.0);
 }
 
 /// 自定义渠道编辑器：任意 OpenAI 兼容端点。
@@ -646,19 +657,17 @@ fn plugin_card(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CARD_H), Sense::click());
     let hovered = resp.hovered();
     let p_ = ui.painter_at(rect);
-    p_.rect(
+    crate::widgets::filled_stroke_rect(
+        &p_,
         rect,
-        Rounding::same(12.0),
+        12.0,
         t::WHITE,
-        Stroke::new(1.0_f32, if hovered { t::SKY_CHIP_BR } else { t::BORDER }),
+        1.0,
+        if hovered { t::SKY_CHIP_BR } else { t::BORDER },
     );
     if hovered {
         // 悬停时加一层柔和的暖色光晕，与技能卡的交互反馈统一
-        p_.rect_stroke(
-            rect.shrink(1.0),
-            Rounding::same(11.0),
-            Stroke::new(1.0_f32, t::ACCENT_SOFT),
-        );
+        crate::widgets::stroke_rect(&p_, rect.shrink(1.0), 11.0, t::ACCENT_SOFT);
     }
     let inner = rect.shrink(CARD_PAD);
     // 徽标
@@ -875,10 +884,13 @@ fn plugin_card(
         );
     }
 
-    // 右侧操作：开关 + 配置
+    // 右侧操作：开关 + 配置。整组在卡片内容区垂直居中（以前顶对齐，
+    // 卡片下半截留出一大块空白，右侧看起来比左侧正文「高一头」）。
+    const ACTION_BLOCK_H: f32 = 21.0 + 8.0 + 24.0;
+    let action_top = inner.top() + ((inner.height() - ACTION_BLOCK_H) * 0.5).max(0.0);
     let mut child = ui.child_ui(
         Rect::from_min_max(
-            Pos2::new(inner.right() - action_w, inner.top()),
+            Pos2::new(inner.right() - action_w, action_top),
             inner.right_bottom(),
         ),
         Layout::top_down(Align::Max),
@@ -898,62 +910,142 @@ fn plugin_card(
 
 /// 插件详情标题栏：所有插件共用这一处绘制。
 ///
-/// 图标与文字放进同一个 44px 行盒并垂直居中（过去文字按 top 对齐，
-/// 两行标题的 Capy 看起来整体偏上）；能力标签的类型→标签映射集中在
-/// `header_tags`，新增插件时只改一处，不再散落在详情函数里。
+/// 图标 + 标题/描述 + 能力标签全部自绘，一次 allocate：
+/// - 标题行（20）+ 4 + 描述行（20）= 44，与左侧图标严格等高同心；
+/// - 标签行与标题区之间只留固定的 `TAGS_GAP`（6px），不再被 egui 的
+///   隐式 item_spacing 撑成十几像素；
+/// - 标签按宽度自行换行，仍走 `PillStyle`（描边内缩、文字光学居中）。
+///   新增插件时只改 `header_tags` 的 kind 映射，不必碰布局。
 fn detail_header(ui: &mut egui::Ui, p: &plugins::Plugin) {
     const ICON: f32 = 44.0;
-    // 标题区整体略微下移：让图标、名称、描述、标签在卡片里视觉重心偏低一点，
-    // 与页面上方「返回列表」一行的留白更均衡（Capy 这类两行标题尤其明显）。
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
-        ui.painter()
-            .rect_filled(r, Rounding::same(12.0), t::SKY_CHIP_BG);
-        icons::globe(&ui.painter_at(r), r.center(), 19.0, t::ACCENT);
-        ui.add_space(2.0);
+    const TITLE_H: f32 = 20.0; // 标题行（含 20px 高 chip）
+    const ROW_GAP: f32 = 4.0;
+    const DESC_H: f32 = 20.0;
+    const TAGS_GAP: f32 = 6.0;
+    const TAG_H: f32 = 20.0;
+    const TAG_GAP: f32 = 6.0;
 
-        // 主方向垂直居中、交叉方向左对齐：文字块相对图标上下居中
-        let mut layout = Layout::top_down(Align::Min);
-        layout.main_align = Align::Center;
-        let width = ui.available_width();
-        ui.allocate_ui_with_layout(Vec2::new(width, ICON), layout, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(&p.name)
-                        .size(Txt::Title.size())
-                        .color(t::TEXT)
-                        .strong(),
-                );
-                if p.builtin {
-                    widgets::chip(ui, "内置", widgets::Chip::Plain);
-                }
-                widgets::chip(ui, &format!("V{}", p.version), widgets::Chip::Plain);
-                if !p.author.is_empty() {
-                    widgets::chip(ui, &format!("by {}", p.author), widgets::Chip::Plain);
-                }
-            });
-            ui.add_space(1.0);
-            ui.label(
-                RichText::new(&p.description)
-                    .size(Txt::Label.size())
-                    .color(t::MUTED),
-            );
-        });
-    });
-
+    let width = ui.available_width().max(120.0);
     let tags = header_tags(p);
-    if !tags.is_empty() {
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            for tag in tags {
-                match tag {
-                    HeaderTag::Chip(text, kind) => widgets::chip(ui, &text, kind),
-                    HeaderTag::Mono(text) => mono_chip(ui, &text),
-                }
+    // 先按可用宽度把能力标签分行，行高与间距确定后一次 allocate。
+    // 每行元素：(文字, 是否等宽小标签, Chip 配色)
+    let mut rows: Vec<Vec<(String, bool, widgets::Chip)>> = Vec::new();
+    let mut cur: Vec<(String, bool, widgets::Chip)> = Vec::new();
+    let mut cur_w = 0.0f32;
+    let probe = ui.painter().clone();
+    for tag in tags {
+        let (text, mono, kind, w) = match tag {
+            HeaderTag::Chip(text, kind) => {
+                let (bg, br, fg) = kind.colors();
+                let style = widgets::PillStyle::new(Txt::Caption.font(), bg, fg)
+                    .border(br)
+                    .height(TAG_H);
+                let w = widgets::PillStyle::width_for(&probe, &text, &style);
+                (text, false, kind, w)
             }
-        });
+            HeaderTag::Mono(text) => {
+                let style = mono_style(TAG_H);
+                let w = widgets::PillStyle::width_for(&probe, &text, &style);
+                (text, true, widgets::Chip::Plain, w)
+            }
+        };
+        if !cur.is_empty() && cur_w + TAG_GAP + w > width {
+            rows.push(std::mem::take(&mut cur));
+            cur_w = 0.0;
+        }
+        if !cur.is_empty() {
+            cur_w += TAG_GAP;
+        }
+        cur_w += w;
+        cur.push((text, mono, kind));
     }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    let rows_n = rows.len() as f32;
+    let tags_h = if rows.is_empty() {
+        0.0
+    } else {
+        TAGS_GAP + rows_n * TAG_H + (rows_n - 1.0).max(0.0) * TAG_GAP
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ICON + tags_h), Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    let icon = Rect::from_min_size(rect.min, Vec2::splat(ICON));
+    painter.rect_filled(icon, Rounding::same(12.0), t::SKY_CHIP_BG);
+    icons::globe(&painter, icon.center(), 19.0, t::ACCENT);
+
+    let x0 = icon.right() + 12.0;
+    let title_cy = rect.top() + TITLE_H * 0.5;
+    let desc_cy = rect.top() + TITLE_H + ROW_GAP + DESC_H * 0.5;
+
+    // 标题行：名称（粗体）+ 内置 / 版本 / 作者 chip，共用同一条墨迹中线。
+    let mut x = x0;
+    let title_font = t::bold(Txt::Title.size());
+    let title_w = painter
+        .layout_no_wrap(p.name.clone(), title_font.clone(), t::TEXT)
+        .size()
+        .x;
+    widgets::draw_text_centered_y(&painter, x, title_cy, &p.name, title_font, t::TEXT);
+    x += title_w + 8.0;
+    if p.builtin {
+        header_chip_at(&painter, &mut x, title_cy, "内置", widgets::Chip::Plain);
+    }
+    header_chip_at(
+        &painter,
+        &mut x,
+        title_cy,
+        &format!("V{}", p.version),
+        widgets::Chip::Plain,
+    );
+    if !p.author.is_empty() {
+        header_chip_at(
+            &painter,
+            &mut x,
+            title_cy,
+            &format!("by {}", p.author),
+            widgets::Chip::Plain,
+        );
+    }
+
+    // 描述行：过长尾部省略，不撑破卡片。
+    let desc_font = Txt::Label.font();
+    let desc = widgets::ellipsize_tail(
+        &painter,
+        &p.description,
+        &desc_font,
+        (rect.right() - x0).max(40.0),
+    );
+    widgets::draw_text_centered_y(&painter, x0, desc_cy, &desc, desc_font, t::MUTED);
+
+    // 能力标签行：同一行内垂直中线 shared，换行时只推进 y。
+    let mut y = rect.top() + ICON + TAGS_GAP;
+    for row in &rows {
+        let mut cx = rect.left();
+        for (text, mono, kind) in row {
+            let style = if *mono {
+                mono_style(TAG_H)
+            } else {
+                let (bg, br, fg) = kind.colors();
+                widgets::PillStyle::new(Txt::Caption.font(), bg, fg)
+                    .border(br)
+                    .height(TAG_H)
+            };
+            let w = widgets::PillStyle::width_for(&painter, text, &style);
+            let r = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(w, TAG_H));
+            widgets::PillStyle::paint(&painter, r, text, &style);
+            cx += w + TAG_GAP;
+        }
+        y += TAG_H + TAG_GAP;
+    }
+}
+
+/// 等宽小标签样式：路径 / 端点这类标识统一用它。
+fn mono_style(height: f32) -> widgets::PillStyle {
+    widgets::PillStyle::new(Txt::Mono.font(), t::CODE_BG, t::TEXT2)
+        .rounding(6.0)
+        .height(height)
+        .pad_x(7.0)
 }
 
 /// 标题栏能力标签。所有标签最终都走 `PillStyle`，因此描边内缩、
@@ -1067,17 +1159,26 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
                         .inner_margin(egui::Margin::symmetric(11.0, 8.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (r, _) =
-                                    ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                icons::warning(&ui.painter_at(r), r.center(), 6.0, t::GOLD_CHIP_TX);
-                                ui.add_space(2.0);
-                                ui.label(
-                                    RichText::new(&prov.auth_hint)
-                                        .size(Txt::Caption.size())
-                                        .color(t::GOLD_CHIP_TX),
-                                );
-                            });
+                            // 自绘一行：警告图标与说明文字共用同一条视觉中线。
+                            let (row, _) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 20.0),
+                                Sense::hover(),
+                            );
+                            let pr = ui.painter_at(row);
+                            icons::warning(
+                                &pr,
+                                Pos2::new(row.left() + 7.0, row.center().y),
+                                6.5,
+                                t::GOLD_CHIP_TX,
+                            );
+                            widgets::draw_text_centered_y(
+                                &pr,
+                                row.left() + 20.0,
+                                row.center().y,
+                                &prov.auth_hint,
+                                Txt::Caption.font(),
+                                t::GOLD_CHIP_TX,
+                            );
                         });
                     ui.add_space(9.0);
                 }
@@ -1089,13 +1190,14 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
                     let focused = ui.memory(|m| m.has_focus(egui::Id::new("plugin-key")));
                     ui.painter().rect(
-                        rect,
-                        Rounding::same(9.0),
+                        rect.shrink(0.5),
+                        Rounding::same(8.5),
                         t::WHITE,
                         Stroke::new(1.0_f32, if focused { t::ACCENT } else { t::BORDER }),
                     );
+                    // 输入框整高居中（与 field() 一致）：容器给满高度交给 Align::Center。
                     let mut child = ui.child_ui(
-                        rect.shrink2(Vec2::new(10.0, 6.0)),
+                        rect.shrink2(Vec2::new(10.0, 0.0)),
                         Layout::left_to_right(Align::Center),
                     );
                     let edit = egui::TextEdit::singleline(&mut s.key_draft)
@@ -1170,22 +1272,14 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
                 if let Some(list) = &s.probe_result {
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("端点报告可用：")
-                                .size(Txt::Caption.size())
-                                .color(t::MUTED),
-                        );
+                        inline_text(ui, "端点报告可用：", Txt::Caption, t::MUTED);
                         for m in list.iter().take(8) {
                             mono_chip(ui, m);
                         }
                     });
                 }
             } else {
-                ui.label(
-                    RichText::new("该端点免鉴权，无需配置 Key")
-                        .size(Txt::Label.size())
-                        .color(t::MUTED),
-                );
+                text_row(ui, "该端点免鉴权，无需配置 Key", Txt::Label, t::MUTED);
             }
         });
     }
@@ -1402,7 +1496,8 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 s.capy_help = true;
             }
         });
-        ui.add_space(8.0);
+        // 按钮行与账户列表/添加表单之间保持紧凑（不再留已删提示语的空位）
+        ui.add_space(4.0);
 
         let mut remove: Option<usize> = None;
         for (i, a) in accounts.iter().enumerate() {
@@ -1471,9 +1566,8 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
             }
         }
 
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         field(ui, "添加账户", "", &mut s.capy_cookie, "capy-cookie", true);
-        ui.add_space(2.0);
         if button(ui, "添加账户", 92.0, 28.0, Tone::Primary).clicked() {
             let v = s.capy_cookie.trim().to_string();
             if v.len() < 16 {
@@ -1554,7 +1648,6 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     // 快速配置：把「我该填什么端口」这个最大门槛收成一次点击。
     card(ui, |ui| {
         section_title(ui, "快速配置", "");
-        ui.add_space(6.0);
         if button(ui, "一键检测并启用", 152.0, 30.0, Tone::Primary).clicked() {
             s.auto_detect_clash();
         }
@@ -1562,7 +1655,6 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
 
     card(ui, |ui| {
         section_title(ui, "出口代理", "");
-        ui.add_space(6.0);
         ui.horizontal(|ui| {
             for (m, label) in [
                 (crate::clash::Mode::Off, "关闭"),
@@ -1599,25 +1691,27 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
         .id_source("clash-endpoint-advanced")
         .show(ui, |ui| {
             ui.add_space(4.0);
-            if s.clash_endpoint.is_empty() {
-                s.clash_endpoint = crate::clash::endpoint();
-            }
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 100.0).max(160.0);
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::hover());
-                ui.painter().rect(
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
+                let focused = ui.memory(|m| m.has_focus(egui::Id::new("clash-endpoint")));
+                crate::widgets::filled_stroke_rect(
+                    ui.painter(),
                     rect,
-                    Rounding::same(9.0),
+                    8.5,
                     t::WHITE,
-                    Stroke::new(1.0_f32, t::BORDER),
+                    1.0,
+                    if focused { t::ACCENT } else { t::BORDER },
                 );
+                // 与 field()/API Key 同一套：整高居中 + 固定 id，展开折叠区也不丢焦点
                 let mut child = ui.child_ui(
-                    rect.shrink2(Vec2::new(10.0, 5.0)),
+                    rect.shrink2(Vec2::new(10.0, 0.0)),
                     Layout::left_to_right(Align::Center),
                 );
                 let mut buf = s.clash_endpoint.clone();
                 child.add(
                     egui::TextEdit::singleline(&mut buf)
+                        .id(egui::Id::new("clash-endpoint"))
                         .desired_width(child.available_width())
                         .frame(false)
                         .font(Txt::Mono.font())
@@ -1627,7 +1721,7 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 if buf != s.clash_endpoint {
                     s.clash_endpoint = buf;
                 }
-                if button(ui, "保存", 68.0, 28.0, Tone::Secondary).clicked() {
+                if button(ui, "保存", 68.0, 30.0, Tone::Secondary).clicked() {
                     match crate::clash::set_endpoint(&s.clash_endpoint.clone()) {
                         Ok(()) => s.note_ok("代理端点已保存"),
                         Err(e) => s.note_err(format!("保存失败：{e}")),
@@ -1639,9 +1733,6 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
 
     card(ui, |ui| {
         section_title(ui, "订阅", "");
-        if s.clash_sub.is_empty() {
-            s.clash_sub = crate::clash::subscription();
-        }
         field(ui, "订阅地址", "", &mut s.clash_sub, "clash-sub", true);
         ui.horizontal(|ui| {
             if button(ui, "保存订阅", 88.0, 28.0, Tone::Primary).clicked() {
@@ -1670,10 +1761,14 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
             }
         });
         ui.add_space(8.0);
-        if s.clash_route.is_empty() {
-            s.clash_route = crate::clash::route();
-        }
-        field(ui, "解析规则", "", &mut s.clash_route, "clash-route", true);
+        field(
+            ui,
+            "解析规则",
+            "节点名或正则；留空用默认地区 us",
+            &mut s.clash_route,
+            "clash-route",
+            true,
+        );
         if button(ui, "保存规则", 82.0, 26.0, Tone::Secondary).clicked() {
             match crate::clash::set_route(&s.clash_route.clone()) {
                 Ok(()) => s.note_ok("解析规则已保存"),
@@ -1703,19 +1798,13 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 .cloned()
                 .collect();
             if items.is_empty() {
-                ui.label(
-                    RichText::new("没有启用的模型插件")
-                        .size(Txt::Caption.size())
-                        .color(t::FAINT),
-                );
+                text_row(ui, "没有启用的模型插件", Txt::Caption, t::FAINT);
             }
             for p in items {
                 let mut on = crate::clash::plugin_on(&p.id);
                 ui.horizontal(|ui| {
-                    let label = RichText::new(&p.name)
-                        .size(Txt::Label.size())
-                        .color(t::TEXT);
-                    ui.label(label);
+                    // 自绘名称与开关共用同一行中线（egui label 的行盒会把文字顶偏）
+                    inline_text(ui, &p.name, Txt::Label, t::TEXT);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let now = switch(ui, on);
                         if now != on {
@@ -1841,47 +1930,85 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .show(ui, |ui| {
             // Frame 默认按内容收缩，这里强制撑满，同页卡片才能左右对齐
             ui.set_width(content_w);
-            let out = add(ui);
-            ui.add_space(1.0);
-            out
+            add(ui)
         })
         .inner
 }
 
 fn section_title(ui: &mut egui::Ui, title: &str, hint: &str) {
-    // 自绘一行 20px 标题：`ui.label` 的行盒位置由字体度量决定，
-    // 和下面的卡片/正文不是同一套基准，观感上标题总是偏高一点。
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
-    let p = ui.painter_at(rect);
-    let w = crate::widgets::txt_in(
-        &p,
+    // 自绘标题行并统一用视觉中线（`txt_in`）：`ui.label` 的行盒由字体度量决定，
+    // 和卡片内其它自绘文字不是同一套基准，观感上标题总是偏高一点。
+    // 没有副标题时不再预留那一行高度，只保留标题到内容的固定间距（7px）。
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    widgets::txt_in(
+        &ui.painter_at(rect),
         rect,
         title,
-        crate::widgets::Txt::Body,
+        Txt::Body,
         t::TEXT,
         widgets::TextAlign::Left,
     );
-    let _ = w;
     if !hint.is_empty() {
         ui.add_space(1.0);
         let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
-        crate::widgets::txt_in(
+        widgets::txt_in(
             &ui.painter_at(hr),
             hr,
             hint,
-            crate::widgets::Txt::Caption,
+            Txt::Caption,
             t::FAINT,
             widgets::TextAlign::Left,
         );
     }
-    ui.add_space(8.0);
+    // allocate 之后 egui 会自动追加一次 item_spacing(3px)，这里再补 4px，
+    // 合计 7px——不论有没有副标题，标题与正文的间距都一致。
+    ui.add_space(4.0);
+}
+
+/// 卡片/面板里的一条普通文字行：统一视觉中线自绘，行高 = 字号 + 5。
+/// 替代 `ui.label`：egui 标签的行盒由字体度量决定，和同卡片内自绘文字对不齐。
+fn text_row(ui: &mut egui::Ui, text: &str, kind: Txt, color: Color32) -> egui::Rect {
+    let (r, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), kind.size() + 5.0),
+        Sense::hover(),
+    );
+    widgets::txt_in(
+        &ui.painter_at(r),
+        r,
+        text,
+        kind,
+        color,
+        widgets::TextAlign::Left,
+    );
+    r
+}
+
+/// 横向排布时的一段文字（只占文字宽度）：垂直中线与同行控件保持一致。
+fn inline_text(ui: &mut egui::Ui, text: &str, kind: Txt, color: Color32) {
+    let font = kind.font();
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), color)
+        .size()
+        .x;
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, kind.size() + 5.0), Sense::hover());
+    widgets::draw_text_centered_y(&ui.painter_at(r), r.left(), r.center().y, text, font, color);
+}
+
+/// 在指定中线 `cy` 上自绘一个 Chip（用于无法走 egui 布局的自绘标题行）。
+fn header_chip_at(p: &egui::Painter, x: &mut f32, cy: f32, text: &str, kind: widgets::Chip) {
+    let (bg, br, tx) = kind.colors();
+    let style = widgets::PillStyle::new(Txt::Caption.font(), bg, tx)
+        .border(br)
+        .height(20.0);
+    let w = widgets::PillStyle::width_for(p, text, &style);
+    let r = Rect::from_min_max(Pos2::new(*x, cy - 10.0), Pos2::new(*x + w, cy + 10.0));
+    widgets::PillStyle::paint(p, r, text, &style);
+    *x += w + 6.0;
 }
 
 fn mono_chip(ui: &mut egui::Ui, text: &str) {
-    let style = widgets::PillStyle::new(Txt::Mono.font(), t::CODE_BG, t::TEXT2)
-        .rounding(6.0)
-        .height(20.0)
-        .pad_x(7.0);
+    let style = mono_style(20.0);
     let w = widgets::PillStyle::width_for(ui.painter(), text, &style);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, style.height), Sense::hover());
     widgets::PillStyle::paint(&ui.painter_at(rect), rect, text, &style);

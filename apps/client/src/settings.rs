@@ -302,7 +302,7 @@ impl SettingsState {
                     self.device_code.clear();
                     self.verification_uri.clear();
                     self.device_expires = None;
-                    self.status = "已登录言灵中转".into();
+                    self.status = format!("已登录{}", crate::theme::GATEWAY_NAME);
                     self.last_sync = std::time::Instant::now();
                     self.last_models_sync = std::time::Instant::now();
                     self.sync();
@@ -586,7 +586,7 @@ impl SettingsState {
         // 插件通道的模型不需要言灵账号，也不该把 `bound` 置真
         let is_plugin = crate::plugins::model_meta(&self.model).is_some();
         if !is_plugin && gateway::key(&b).is_err() {
-            self.status = "请先登录言灵中转".into();
+            self.status = format!("请先登录{}", crate::theme::GATEWAY_NAME);
             return false;
         }
         let saved = if is_plugin {

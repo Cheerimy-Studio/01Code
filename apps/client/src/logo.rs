@@ -47,11 +47,7 @@ pub fn paint_tile(p: &egui::Painter, rect: Rect) {
     let size = rect.width().min(rect.height());
     let r = size * 0.24;
     p.add(Shape::rect_filled(rect, Rounding::same(r), Color32::WHITE));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(r),
-        Stroke::new(1.0_f32, theme::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, rect, r, theme::BORDER);
     glyphs(
         p,
         rect.shrink(size * 0.1),

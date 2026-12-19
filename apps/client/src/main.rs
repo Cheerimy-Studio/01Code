@@ -50,6 +50,8 @@ struct App {
     screenshot_at: std::time::Instant,
     screenshot_requested: bool,
     history_at: std::time::Instant,
+    /// IME 预编辑是否仍在缓冲里（配合 `normalize_ime_events` 判断空上屏）
+    ime_preedit: bool,
 }
 
 impl App {
@@ -447,7 +449,7 @@ impl App {
             };
             model.ads.current = Some(crate::ads::Ad {
                 id: "demo-ad".into(),
-                title: "言灵中转 · 01Code 专属优惠".into(),
+                title: format!("{} · 01Code 专属优惠", theme::GATEWAY_NAME),
                 body: "通过 01Code 调用模型可享专属折扣。活动期间使用官方客户端发起请求，费用自动按优惠价结算。".into(),
                 badge: "01Code 专属".into(),
                 cta: "查看活动".into(),
@@ -520,6 +522,7 @@ impl App {
             new_task_at: std::env::var("CODING01_NEW")
                 .is_ok()
                 .then(std::time::Instant::now),
+            ime_preedit: false,
         }
     }
 }
@@ -593,6 +596,9 @@ fn force_window_size(_w: f32, _h: f32) {}
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 进入任何界面之前先把 IME 上屏事件改写掉：egui 0.27 的 CompositionEnd
+        // 游标判断会在粘贴/Unicode 输入后吞字（详见 `normalize_ime_events`）。
+        ctx.input_mut(|i| ui::chat::normalize_ime_events(&mut i.events, &mut self.ime_preedit));
         if let Ok(path) = std::env::var("CODING01_SCREENSHOT") {
             let delay = std::env::var("CODING01_SCREENSHOT_DELAY")
                 .ok()

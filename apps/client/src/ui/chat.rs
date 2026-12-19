@@ -30,7 +30,10 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
     } else {
         114.0
     };
-    let bottom_h = model.composer_h.max(base_h).clamp(base_h, 300.0);
+    // 提前按当前文本的换行高度算出面板需要的高度：以前面板高度只能沿用上一帧
+    // 实测值，文字一换行，输入卡下一帧才长高，整块内容被顶上去 → 打字时字往上飘。
+    let predicted = composer_predicted_h(ctx, model);
+    let bottom_h = predicted.max(base_h).clamp(base_h, 300.0);
     egui::TopBottomPanel::bottom("composer_panel")
         .exact_height(bottom_h)
         .resizable(false)
@@ -60,7 +63,14 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             // 量这一帧实际用掉的高度（输入框 + 附件 + 底栏），下一帧据此定面板高度。
             // 只有变化超过 2px 才写入，避免逐像素抖动导致重排。
             let used = (child.min_rect().bottom() - top) + 2.0 + 10.0;
-            if (used - model.composer_h).abs() > 2.0 {
+            let overhead = (used - model.composer_input_h).max(0.0);
+            let overhead_stale = model
+                .composer_overhead
+                .is_none_or(|v| (v - overhead).abs() > 0.5);
+            // 输入框高度变化时 `predicted` 本帧已经生效，不会等到下一帧才动；
+            // 只有附件/编辑条这类低频元素变化时才需要重建缓存并补一帧重绘。
+            if overhead_stale || (used - model.composer_h).abs() > 0.5 {
+                model.composer_overhead = Some(overhead);
                 model.composer_h = used;
                 ctx.request_repaint();
             }
@@ -283,11 +293,7 @@ fn welcome(ui: &mut egui::Ui, model: &mut Model) {
                 Rounding::same(15.0),
                 if hover { t::ACCENT_SOFT } else { t::WHITE },
             ));
-            p.add(Shape::rect_stroke(
-                r,
-                Rounding::same(15.0),
-                Stroke::new(1.0_f32, if hover { t::BORDER_CARD } else { t::BORDER }),
-            ));
+            crate::widgets::stroke_rect(p, r, 15.0, if hover { t::BORDER_CARD } else { t::BORDER });
             crate::widgets::text_in_rect(
                 p,
                 r,
@@ -460,11 +466,7 @@ fn render_item(
                     match entry.texture {
                         Some(tid) => {
                             paint_image_contain(&p, r, tid, entry.aspect, 10.0);
-                            p.add(Shape::rect_stroke(
-                                r,
-                                Rounding::same(10.0),
-                                Stroke::new(1.0_f32, t::BORDER),
-                            ));
+                            crate::widgets::stroke_rect(&p, r, 10.0, t::BORDER);
                         }
                         None => paint_file_chip(&p, r, &entry.name, 6.0),
                     }
@@ -589,11 +591,7 @@ fn sys_row(ui: &mut egui::Ui, text: &str) {
         Rounding::same(9.0),
         if hot { t::WARN_BG_HOT } else { t::WARN_BG },
     ));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(9.0),
-        Stroke::new(1.0_f32, t::WARN_BR),
-    ));
+    crate::widgets::stroke_rect(&p, rect, 9.0, t::WARN_BR);
     let cy = rect.center().y;
     // 圆形感叹号
     let ic = Pos2::new(rect.left() + 15.0, cy);
@@ -624,16 +622,14 @@ fn sys_row(ui: &mut egui::Ui, text: &str) {
             super::model_picker::ellipsize_if_needed(&p, &title, &Txt::Label.font(), avail)
         }
     };
-    // 单行标题：按 galley 实际高度做几何居中，不再叠加光学补偿。
-    // 补偿是给「图标 + 多行文字」整块用的；单行（尤其带拉丁字母的报错）
-    // 叠上去会明显偏高，之前「文字总是偏上」就是这个原因。
-    let tgal = p.layout_no_wrap(title_text.clone(), Txt::Label.font(), t::WARN_TX);
-    p.galley(
-        Pos2::new(
-            rect.left() + 27.0,
-            cy + widgets::text_optical_dy(&title_text, 12.5) - tgal.size().y * 0.5,
-        ),
-        tgal,
+    // 单行标题：与感叹号共用 rect 中线，弯道走全站真实墨迹中线，
+    // 不再手写 `text_optical_dy(…, 12.5)`（字号是 Txt::Label=12，硬编码还会失配）。
+    widgets::draw_text_centered_y(
+        &p,
+        rect.left() + 27.0,
+        cy,
+        &title_text,
+        Txt::Label.font(),
         t::WARN_TX,
     );
     let cc = Pos2::new(rect.right() - 14.0, cy);
@@ -1142,11 +1138,7 @@ fn render_table(ui: &mut egui::Ui, lines: &[&str], start: usize) -> usize {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::hover());
     let p = ui.painter_at(rect);
     p.add(Shape::rect_filled(rect, Rounding::same(8.0), t::WHITE));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(8.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(&p, rect, 8.0, t::BORDER);
     let header_rect = egui::Rect::from_min_size(rect.min, Vec2::new(avail, header_h));
     p.add(Shape::rect_filled(
         header_rect,
@@ -1318,11 +1310,7 @@ fn flush_code(ui: &mut egui::Ui, lines: &[String]) {
     );
     let p = ui.painter();
     p.add(Shape::rect_filled(rect, Rounding::same(9.0), t::PANEL));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(9.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, rect, 9.0, t::BORDER);
     let mut y = rect.top() + pad;
     for g in &galleys {
         p.galley(Pos2::new(rect.left() + pad, y), g.clone(), t::TEXT2);
@@ -1642,11 +1630,7 @@ fn render_diff(ui: &mut egui::Ui, d: &crate::events::Diff) {
     );
     let p = ui.painter();
     p.add(Shape::rect_filled(card, Rounding::same(10.0), t::PANEL));
-    p.add(Shape::rect_stroke(
-        card,
-        Rounding::same(10.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, card, 10.0, t::BORDER);
     let hy = card.top() + pad + 8.0;
     crate::widgets::draw_text_centered_y(
         p,
@@ -2048,11 +2032,7 @@ fn chip_width(ui: &egui::Ui, name: &str) -> f32 {
 /// 画一枚文件卡：左侧彩色类型徽标 + 右侧文件名。
 fn paint_file_chip(p: &egui::Painter, rect: Rect, name: &str, right_pad: f32) {
     p.add(Shape::rect_filled(rect, Rounding::same(10.0), t::WHITE));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(10.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, rect, 10.0, t::BORDER);
     let (color, label) = ext_badge(name);
     let badge = Rect::from_center_size(
         Pos2::new(rect.left() + 8.0 + 15.0, rect.center().y),
@@ -2131,6 +2111,31 @@ fn bubble_attachments(ui: &egui::Ui, u: &crate::model::UserMsg) -> Vec<AttachChi
         });
     }
     out
+}
+
+/// 输入框滚动区最大高度（超过后内部滚动，面板不再继续长高）。
+const INPUT_MAX_H: f32 = 160.0;
+
+/// 预测本帧输入卡的总高度：实测的固定部分 + 文本在当前宽度下的换行高度。
+/// 与 `composer()` 里 TextEdit 的排版参数保持一致（同字号、同可用宽度、
+/// 同样的 `LayoutJob::simple` 与上下 margin 2px）。
+fn composer_predicted_h(ctx: &egui::Context, model: &Model) -> f32 {
+    let Some(overhead) = model.composer_overhead else {
+        return model.composer_h;
+    };
+    // 底部面板左右内边距各 16
+    let full = (ctx.available_rect().width() - 32.0).max(120.0);
+    let side = ((full - READING_W) * 0.5).clamp(0.0, 220.0);
+    // 输入卡 Frame 左右内边距 16 + 14
+    let inner_w = (full - side * 2.0 - 30.0).max(48.0);
+    let font = Txt::Title.font();
+    let (gal_h, row_h) = ctx.fonts(|f| {
+        let job =
+            egui::text::LayoutJob::simple(model.input.clone(), font.clone(), t::TEXT, inner_w);
+        (f.layout_job(job).size().y, f.row_height(&font))
+    });
+    let input_h = (gal_h.max(row_h) + 4.0).min(INPUT_MAX_H);
+    overhead + input_h
 }
 
 fn composer(ui: &mut egui::Ui, model: &mut Model) {
@@ -2230,11 +2235,7 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                                 match (&att.texture, thumb) {
                                     (Some(tex), true) => {
                                         paint_image_contain(&p, r, tex.id(), att.aspect(), 10.0);
-                                        p.add(Shape::rect_stroke(
-                                            r,
-                                            Rounding::same(10.0),
-                                            Stroke::new(1.0_f32, t::BORDER),
-                                        ));
+                                        crate::widgets::stroke_rect(&p, r, 10.0, t::BORDER);
                                     }
                                     _ => paint_file_chip(&p, r, &att.name, 26.0),
                                 }
@@ -2314,7 +2315,7 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                 .id_source("composer-input-scroll")
                 // 多行时撑到 160 再滚动：128 时写到第 6 行就开始滚，
                 // 光标一动整段文字往上跳，像是「打字时字在往上跑」。
-                .max_height(160.0)
+                .max_height(INPUT_MAX_H)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
@@ -2330,6 +2331,7 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                     )
                 })
                 .inner;
+            model.composer_input_h = resp.rect.height().min(INPUT_MAX_H);
             model.composer_focused = resp.has_focus();
             if std::mem::take(&mut model.focus_input) {
                 resp.request_focus();
@@ -2505,7 +2507,7 @@ fn composer_hint(model: &Model) -> &'static str {
         if crate::plugins::ready(&model.model_name) {
             return "可直接发送，或用插件模型开始对话";
         }
-        return "请登录言灵中转账户后开始对话";
+        return "请登录多模型反代聚合前置网关账户后开始对话";
     }
     if s.logging_in {
         return "等待浏览器完成登录…";
@@ -2579,11 +2581,7 @@ fn prompt_mode_chip(ui: &mut egui::Ui, model: &mut Model) {
         p.add(Shape::rect_filled(rect, Rounding::same(9.0), bg));
     }
     if roleplay {
-        p.add(Shape::rect_stroke(
-            rect,
-            Rounding::same(9.0),
-            Stroke::new(1.0_f32, t::GOLD_CHIP_BR),
-        ));
+        crate::widgets::stroke_rect(&p, rect, 9.0, t::GOLD_CHIP_BR);
     }
     widgets::draw_text_centered_y(
         &p,
@@ -2945,6 +2943,73 @@ fn ctx_row(ui: &mut egui::Ui, name: &str, value: f32, total: f32, color: Color32
     });
 }
 
+/// 改写 egui 0.27 的 IME 上屏事件，绕开其已知 Bug。
+///
+/// egui 0.27.2 的 `TextEdit` 在处理 `CompositionEnd(文本)` 时，要求当前光标位置
+/// 恰好等于上次组合时记录的 `ime_cursor_range` 才会写入文本；用户先复制/粘贴、
+/// 或输入法只发上屏不发中间预编辑（部分标点/Unicode 字符）时两个游标对不上，
+/// 上屏文本就被静默丢弃，表现为「粘贴过内容后打不了字」。
+///
+/// egui 的 `CompositionUpdate` 会把预编辑串以「选中」形态写进缓冲，而
+/// `Paste` / `Backspace` 都会先删除选区，所以：
+/// - 有上屏文本 → 改写成 `Paste(文本)`：等价于「用最终文本替换预编辑」，且不校验游标；
+/// - 空文本上屏（取消/退格清掉预编辑）→ 有预编辑时改写成 `Backspace` 删掉它；
+/// - 换行交给 Enter 键事件处理，这里直接吞掉。
+///
+/// 这样 TextEdit 永远不会收到 `CompositionEnd`，Bug 路径被整体绕过；
+/// 组合中的预编辑显示、Enter 不误发等行为保持不变。
+pub fn normalize_ime_events(events: &mut Vec<egui::Event>, preedit: &mut bool) {
+    let interesting = events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::CompositionStart
+                | egui::Event::CompositionUpdate(_)
+                | egui::Event::CompositionEnd(_)
+                | egui::Event::PointerButton { .. }
+        )
+    });
+    if !interesting {
+        return;
+    }
+    let mut local = *preedit;
+    let mut out = Vec::with_capacity(events.len());
+    for ev in events.drain(..) {
+        match ev {
+            egui::Event::CompositionStart => {
+                local = false;
+                out.push(egui::Event::CompositionStart);
+            }
+            egui::Event::CompositionUpdate(mark) => {
+                local = !mark.is_empty();
+                out.push(egui::Event::CompositionUpdate(mark));
+            }
+            egui::Event::CompositionEnd(text) => {
+                if text != "\n" && text != "\r" {
+                    if !text.is_empty() {
+                        out.push(egui::Event::Paste(text));
+                    } else if local {
+                        out.push(egui::Event::Key {
+                            key: Key::Backspace,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
+                local = false;
+            }
+            egui::Event::PointerButton { .. } => {
+                local = false;
+                out.push(ev);
+            }
+            other => out.push(other),
+        }
+    }
+    *preedit = local;
+    *events = out;
+}
+
 /// IME 组合输入状态机：返回 (是否正在组合, 最近一次组合事件时间)。
 ///
 /// egui 0.27 在组合输入期间把拼音写进文本缓冲，必须判断「Enter 是不是在选候选词」，
@@ -2965,7 +3030,9 @@ fn ime_tick(prev: bool, prev_at: f64, events: &[egui::Event], now: f64) -> (bool
                 }
                 touched = true;
             }
-            egui::Event::CompositionEnd(_) => {
+            // 上屏统一在 `normalize_ime_events` 里改写成 Paste / Backspace；
+            // 原始 CompositionEnd 兜底也按「上屏即结束组合」处理。
+            egui::Event::CompositionEnd(_) | egui::Event::Paste(_) => {
                 composing = false;
                 touched = true;
             }
@@ -3036,6 +3103,66 @@ mod tests {
             5.1,
         );
         assert!(!composing);
+    }
+
+    #[test]
+    fn ime_end_becomes_paste_and_never_reaches_textedit() {
+        use super::normalize_ime_events;
+        let mut preedit = false;
+        // 只发上屏不发预编辑（egui 0.27 会因游标不等吞掉的那个场景）
+        let mut evs = vec![Event::CompositionEnd("你好".into())];
+        normalize_ime_events(&mut evs, &mut preedit);
+        assert_eq!(evs, vec![Event::Paste("你好".into())]);
+        assert!(!preedit);
+    }
+
+    #[test]
+    fn ime_update_then_commit_replaces_preedit() {
+        use super::normalize_ime_events;
+        let mut preedit = false;
+        let mut evs = vec![
+            Event::CompositionStart,
+            Event::CompositionUpdate("ni".into()),
+            Event::CompositionEnd("你".into()),
+        ];
+        normalize_ime_events(&mut evs, &mut preedit);
+        assert_eq!(
+            evs,
+            vec![
+                Event::CompositionStart,
+                Event::CompositionUpdate("ni".into()),
+                Event::Paste("你".into()),
+            ]
+        );
+        assert!(!preedit);
+    }
+
+    #[test]
+    fn ime_empty_commit_clears_only_when_preedit_existed() {
+        use super::normalize_ime_events;
+        let mut preedit = false;
+        let mut cancel = vec![
+            Event::CompositionStart,
+            Event::CompositionUpdate("ni".into()),
+            Event::CompositionEnd(String::new()),
+        ];
+        normalize_ime_events(&mut cancel, &mut preedit);
+        assert!(matches!(
+            cancel.last(),
+            Some(Event::Key {
+                key: eframe::egui::Key::Backspace,
+                pressed: true,
+                ..
+            })
+        ));
+        // 没有预编辑的空上屏（Esc 取消）不能误删上一个字
+        let mut lone = vec![Event::CompositionEnd(String::new())];
+        normalize_ime_events(&mut lone, &mut preedit);
+        assert!(lone.is_empty());
+        // 换行上屏交给 Enter 键事件
+        let mut nl = vec![Event::CompositionEnd("\n".into())];
+        normalize_ime_events(&mut nl, &mut preedit);
+        assert!(nl.is_empty());
     }
 
     #[test]

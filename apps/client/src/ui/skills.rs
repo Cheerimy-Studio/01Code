@@ -455,11 +455,7 @@ pub fn button(ui: &mut egui::Ui, label: &str, w: f32, h: f32, tone: Tone) -> egu
         // 描边内缩 0.5px：`rect_stroke` 以路径为中心画线，贴着 rect 边缘会有
         // 半个像素落在外面，带边框的按钮视觉高度比无边框的大 1px，
         // 文字看着就像「偏上」。
-        p.add(Shape::rect_stroke(
-            rect.shrink(0.5),
-            Rounding::same(8.0),
-            border,
-        ));
+        crate::widgets::stroke_rect_w(&p, rect, 8.0, border.width, border.color);
     }
     // 文字位置只看 `rect`，与底色、描边无关。
     //
@@ -488,11 +484,7 @@ fn disabled_button(ui: &mut egui::Ui, label: &str, w: f32, h: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter_at(rect);
     p.add(Shape::rect_filled(rect, Rounding::same(8.0), t::WHITE));
-    p.add(Shape::rect_stroke(
-        rect.shrink(0.5),
-        Rounding::same(8.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(&p, rect, 8.0, t::BORDER);
     let font = Txt::Caption.font();
     let w = p
         .layout_no_wrap(label.to_string(), font.clone(), t::FAINT)
@@ -525,11 +517,7 @@ fn tab(ui: &mut egui::Ui, s: &mut SkillsState, idx: u8, label: &str) -> bool {
     };
     p.add(Shape::rect_filled(rect, Rounding::same(7.0), fill));
     if on {
-        p.add(Shape::rect_stroke(
-            rect,
-            Rounding::same(7.0),
-            Stroke::new(1.0_f32, t::SKY_CHIP_BR),
-        ));
+        crate::widgets::stroke_rect(&p, rect, 7.0, t::SKY_CHIP_BR);
     }
     crate::widgets::text_in_rect(
         &p,
@@ -605,11 +593,7 @@ fn chip_text(ui: &mut egui::Ui, text: &str, size: f32, bg: Color32, br: Color32,
     let p = ui.painter_at(rect);
     p.add(Shape::rect_filled(rect, Rounding::same(5.0), bg));
     if br != Color32::TRANSPARENT {
-        p.add(Shape::rect_stroke(
-            rect,
-            Rounding::same(5.0),
-            Stroke::new(1.0_f32, br),
-        ));
+        crate::widgets::stroke_rect(&p, rect, 5.0, br);
     }
     crate::widgets::text_in_rect(
         &p,
@@ -652,11 +636,12 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
             t::WHITE
         },
     ));
-    p.add(Shape::rect_stroke(
+    crate::widgets::stroke_rect(
+        &p,
         rect,
-        Rounding::same(14.0),
-        Stroke::new(1.0_f32, if selected { t::SKY_CHIP_BR } else { t::BORDER }),
-    ));
+        14.0,
+        if selected { t::SKY_CHIP_BR } else { t::BORDER },
+    );
     crate::widgets::text_in_rect(
         &p,
         rect,
@@ -1058,11 +1043,7 @@ fn toast(ui: &mut egui::Ui, s: &mut SkillsState) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let p = ui.painter_at(rect);
     p.add(Shape::rect_filled(rect, Rounding::same(9.0), bg));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(9.0),
-        Stroke::new(1.0_f32, br),
-    ));
+    crate::widgets::stroke_rect(&p, rect, 9.0, br);
     let cy = rect.center().y;
     icon(
         &p,
@@ -1301,11 +1282,7 @@ fn card_shell<R>(
     let k = ui.ctx().animate_bool_with_time(id, hovered, 0.12);
     let p = ui.painter();
     p.add(Shape::rect_filled(rect, Rounding::same(12.0), t::WHITE));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(12.0),
-        Stroke::new(1.0_f32, widgets::lerp(t::BORDER, t::SKY_CHIP_BR, k)),
-    ));
+    crate::widgets::stroke_rect(p, rect, 12.0, widgets::lerp(t::BORDER, t::SKY_CHIP_BR, k));
     let mut child = ui.child_ui(
         rect.shrink(CARD_PAD),
         egui::Layout::top_down(egui::Align::Min),
@@ -2102,11 +2079,7 @@ fn input_box(ui: &mut egui::Ui, text: &mut String, hint: &str, rows: usize) -> e
             ui.add(edit)
         });
     if inner.inner.has_focus() {
-        ui.painter().rect_stroke(
-            inner.response.rect,
-            Rounding::same(9.0),
-            Stroke::new(1.2_f32, t::ACCENT),
-        );
+        crate::widgets::stroke_rect_w(ui.painter(), inner.response.rect, 9.0, 1.2, t::ACCENT);
     }
     inner.inner
 }
@@ -2120,18 +2093,16 @@ fn template_chip(ui: &mut egui::Ui, label: &str, body: &str, s: &mut SkillsState
         Rounding::same(8.0),
         if resp.hovered() { t::HOVER } else { t::PANEL },
     ));
-    p.add(Shape::rect_stroke(
+    crate::widgets::stroke_rect(
+        &p,
         rect,
-        Rounding::same(8.0),
-        Stroke::new(
-            1.0_f32,
-            if resp.hovered() {
-                t::SKY_CHIP_BR
-            } else {
-                t::BORDER
-            },
-        ),
-    ));
+        8.0,
+        if resp.hovered() {
+            t::SKY_CHIP_BR
+        } else {
+            t::BORDER
+        },
+    );
     crate::widgets::text_in_rect(
         &p,
         rect,

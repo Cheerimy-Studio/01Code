@@ -56,7 +56,7 @@ fn entry(base: &str) -> Result<keyring::Entry, String> {
 pub fn key(base: &str) -> Result<String, String> {
     entry(base)?
         .get_password()
-        .map_err(|_| "请先登录言灵中转".into())
+        .map_err(|_| "请先登录多模型反代聚合前置网关".into())
 }
 pub fn save_key(base: &str, key: &str) -> Result<(), String> {
     entry(base)?

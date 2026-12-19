@@ -124,17 +124,16 @@ fn cover_image(ui: &mut egui::Ui, tex: &TextureHandle, width: f32, height: f32) 
     let u0 = (1.0 - uv_w) * 0.5;
     let v0 = (1.0 - uv_h) * 0.5;
     let uv = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(1.0 - u0, 1.0 - v0));
-    ui.painter_at(rect)
-        .image(tex.id(), rect, uv, Color32::WHITE);
-    ui.painter_at(rect)
-        .rect_stroke(rect, Rounding::same(9.0), Stroke::new(1.0_f32, t::BORDER));
+    let p = ui.painter_at(rect);
+    p.image(tex.id(), rect, uv, Color32::WHITE);
+    crate::widgets::stroke_rect(&p, rect, 9.0, t::BORDER);
 }
 
 fn from_label(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
     icons::sparkle(&ui.painter_at(r), r.center(), 12.0, t::FAINT);
     ui.label(
-        RichText::new("来自言灵中转")
+        RichText::new(format!("来自{}", crate::theme::GATEWAY_NAME))
             .size(Txt::Badge.size())
             .color(t::FAINT),
     );
@@ -234,7 +233,7 @@ pub fn show_modal(ctx: &egui::Context, model: &mut Model) {
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(if ad.title.trim().is_empty() {
-                            "来自言灵中转"
+                            crate::theme::GATEWAY_NAME
                         } else {
                             ad.title.trim()
                         })
