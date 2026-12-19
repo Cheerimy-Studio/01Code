@@ -1599,105 +1599,85 @@ mod tests {
     /// 会话重命名与执行中排队：不发出去、不串会话。
     #[test]
     fn session_rename_and_queue_behave() {
-        let _guard = crate::agent::test_lock();
-        let old_home = std::env::var_os("CODING01_HOME");
-        let home = std::env::temp_dir().join(format!("01code-queue-{:x}", rand::random::<u64>()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var("CODING01_HOME", &home);
+        crate::agent::with_home("queue", |_home| {
+            let mut model = Model::new(false);
+            model.new_task();
+            let sid = model.active_sid.clone();
+            model.set_session_title(&sid, "  改过的标题  ");
+            assert_eq!(
+                model.sessions.iter().find(|s| s.sid == sid).unwrap().title,
+                "改过的标题"
+            );
+            // 空标题忽略
+            model.set_session_title(&sid, "   ");
+            assert_eq!(
+                model.sessions.iter().find(|s| s.sid == sid).unwrap().title,
+                "改过的标题"
+            );
 
-        let mut model = Model::new(false);
-        model.new_task();
-        let sid = model.active_sid.clone();
-        model.set_session_title(&sid, "  改过的标题  ");
-        assert_eq!(
-            model.sessions.iter().find(|s| s.sid == sid).unwrap().title,
-            "改过的标题"
-        );
-        // 空标题忽略
-        model.set_session_title(&sid, "   ");
-        assert_eq!(
-            model.sessions.iter().find(|s| s.sid == sid).unwrap().title,
-            "改过的标题"
-        );
-
-        // 执行中发送：入队，不入 outbox
-        model.demo_busy(0);
-        model.input = "第二条".into();
-        model.user_submit();
-        assert_eq!(model.queue.len(), 1);
-        assert!(model.drain_outbox().is_empty(), "执行中不应立即发出");
-        // 回合结束后 pump 一次，发出一条，队列清空
-        model.turn_busy.clear();
-        model.streaming = false;
-        model.running = 0;
-        model.busy_since = None;
-        assert!(!model.active_busy());
-        model.pump_queue();
-        assert!(model.queue.is_empty());
-        assert_eq!(model.drain_outbox().len(), 1);
-
-        match old_home {
-            Some(v) => std::env::set_var("CODING01_HOME", v),
-            None => std::env::remove_var("CODING01_HOME"),
-        }
-        let _ = std::fs::remove_dir_all(home);
+            // 执行中发送：入队，不入 outbox
+            model.demo_busy(0);
+            model.input = "第二条".into();
+            model.user_submit();
+            assert_eq!(model.queue.len(), 1);
+            assert!(model.drain_outbox().is_empty(), "执行中不应立即发出");
+            // 回合结束后 pump 一次，发出一条，队列清空
+            model.turn_busy.clear();
+            model.streaming = false;
+            model.running = 0;
+            model.busy_since = None;
+            assert!(!model.active_busy());
+            model.pump_queue();
+            assert!(model.queue.is_empty());
+            assert_eq!(model.drain_outbox().len(), 1);
+        });
     }
 
     /// 工作区重命名 / 删除：分组名、目录映射、当前会话都要跟着走。
     #[test]
     fn workspace_rename_and_delete_move_sessions_and_dirs() {
-        let old_home = std::env::var_os("CODING01_HOME");
-        let home = std::env::temp_dir().join(format!("01code-ws-rw-{:x}", rand::random::<u64>()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::env::set_var("CODING01_HOME", &home);
+        crate::agent::with_home("ws-rw", |home| {
+            let mut model = Model::new(false);
+            let dir = home.join("proj");
+            std::fs::create_dir_all(&dir).unwrap();
+            model.create_workspace("旧名", &dir);
+            let sid = model.active_sid.clone();
+            assert_eq!(
+                crate::config::project_dir("旧名").as_deref(),
+                Some(dir.as_path())
+            );
 
-        let _guard = crate::agent::test_lock();
-        let mut model = Model::new(false);
-        let dir = home.join("proj");
-        std::fs::create_dir_all(&dir).unwrap();
-        model.create_workspace("旧名", &dir);
-        let sid = model.active_sid.clone();
-        assert_eq!(
-            crate::config::project_dir("旧名").as_deref(),
-            Some(dir.as_path())
-        );
+            // 重命名：会话分组与目录映射一起搬走，旧键不再存在
+            model.rename_workspace("旧名", "新名").unwrap();
+            assert!(model
+                .sessions
+                .iter()
+                .any(|s| s.sid == sid && s.workspace == "新名"));
+            assert_eq!(
+                crate::config::project_dir("新名").as_deref(),
+                Some(dir.as_path())
+            );
+            assert!(crate::config::project_dir("旧名").is_none());
+            // 重名要拒绝，空名也要拒绝
+            model.create_workspace("另一个", &dir);
+            assert!(model.rename_workspace("新名", "另一个").is_err());
+            assert!(model.rename_workspace("新名", "   ").is_err());
 
-        // 重命名：会话分组与目录映射一起搬走，旧键不再存在
-        model.rename_workspace("旧名", "新名").unwrap();
-        assert!(model
-            .sessions
-            .iter()
-            .any(|s| s.sid == sid && s.workspace == "新名"));
-        assert_eq!(
-            crate::config::project_dir("新名").as_deref(),
-            Some(dir.as_path())
-        );
-        assert!(crate::config::project_dir("旧名").is_none());
-        // 重名要拒绝，空名也要拒绝
-        model.create_workspace("另一个", &dir);
-        assert!(model.rename_workspace("新名", "另一个").is_err());
-        assert!(model.rename_workspace("新名", "   ").is_err());
-
-        // 删除：该分组下的会话一起清掉，目录映射也清掉
-        model.rename_workspace("另一个", "待删").unwrap();
-        let doomed = model
-            .sessions
-            .iter()
-            .find(|s| s.workspace == "待删")
-            .map(|s| s.sid.clone())
-            .unwrap();
-        model.switch_session(&doomed);
-        model.delete_workspace("待删");
-        assert!(!model.sessions.iter().any(|s| s.workspace == "待删"));
-        assert!(!model.transcripts.contains_key(&doomed));
-        assert!(crate::config::project_dir("待删").is_none());
-        assert!(!model.active_sid.is_empty());
-
-        match old_home {
-            Some(v) => std::env::set_var("CODING01_HOME", v),
-            None => std::env::remove_var("CODING01_HOME"),
-        }
-        let _ = std::fs::remove_dir_all(home);
+            // 删除：该分组下的会话一起清掉，目录映射也清掉
+            model.rename_workspace("另一个", "待删").unwrap();
+            let doomed = model
+                .sessions
+                .iter()
+                .find(|s| s.workspace == "待删")
+                .map(|s| s.sid.clone())
+                .unwrap();
+            model.switch_session(&doomed);
+            model.delete_workspace("待删");
+            assert!(!model.sessions.iter().any(|s| s.workspace == "待删"));
+            assert!(!model.transcripts.contains_key(&doomed));
+            assert!(crate::config::project_dir("待删").is_none());
+            assert!(!model.active_sid.is_empty());
+        });
     }
 }
 

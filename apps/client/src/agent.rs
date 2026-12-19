@@ -3979,6 +3979,26 @@ pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 测试专用：在独立数据目录（`CODING01_HOME`）里跑闭包，结束后还原环境。
+/// 与 `memory::isolated` 同源，任何会改数据目录的用例都应走这里：
+/// 进程级环境变量被并行用例交错改写时，会把记忆写进别人的临时目录。
+#[cfg(test)]
+pub(crate) fn with_home<T>(prefix: &str, f: impl FnOnce(&Path) -> T) -> T {
+    let _guard = test_lock();
+    let prev = std::env::var_os("CODING01_HOME");
+    let dir = std::env::temp_dir().join(format!("01code-{prefix}-{:x}", rand::random::<u64>()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("CODING01_HOME", &dir);
+    let out = f(&dir);
+    match prev {
+        Some(v) => std::env::set_var("CODING01_HOME", v),
+        None => std::env::remove_var("CODING01_HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

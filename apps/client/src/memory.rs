@@ -233,7 +233,12 @@ pub fn forget(ws: &Path, needle: &str) -> Result<String, String> {
 /// 记忆的根目录是 `config::data_dir()/memory`，而 data_dir 每次调用都读
 /// `CODING01_HOME`。并行用例里谁改了这个变量，其它模块（history / browser /
 /// skills / agent）的用例就可能把记忆写进别人的临时目录，表现为随机
-/// 「读不到刚写入的记忆」。这里整段持有跨模块测试锁，保证互不踩踏。
+/// 测试专用：在独立数据目录（`CODING01_HOME`）里跑闭包，结束后还原环境。
+///
+/// 记忆的根目录是 `config::data_dir()/memory`，而 data_dir 每次调用都读
+/// `CODING01_HOME`。并行用例里谁改了这个变量，其它模块的用例就可能把记忆
+/// 写进别人的临时目录，表现为随机「读不到刚写入的记忆」。
+/// 整段持有跨模块测试锁，保证与其它改环境变量的用例互不踩踏。
 #[cfg(test)]
 pub(crate) fn isolated<T>(name: &str, f: impl FnOnce() -> T) -> T {
     let _guard = crate::agent::test_lock();
