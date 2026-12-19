@@ -16,7 +16,6 @@ use eframe::egui::{
     Vec2,
 };
 use std::sync::mpsc::Receiver;
-use std::time::Instant;
 
 const CARD_H: f32 = 112.0;
 const CARD_GAP: f32 = 12.0;
@@ -26,9 +25,6 @@ const BADGE: f32 = 40.0;
 pub struct PluginsState {
     pub items: Vec<plugins::Plugin>,
     pub selected: Option<String>,
-    pub status: String,
-    pub status_at: Option<Instant>,
-    pub status_bad: bool,
     pub key_draft: String,
     pub key_visible: bool,
     pub probing: bool,
@@ -47,13 +43,11 @@ pub struct PluginsState {
     pub clash_sub: String,
     /// ClashCore 面板：本机代理端点草稿
     pub clash_endpoint: String,
+    /// ClashCore 面板：解析规则（正则 / 节点名 / us）草稿
+    pub clash_route: String,
     /// ClashCore 面板：正在拉取/解析订阅
     pub clash_parsing: bool,
-    /// ClashCore 面板：上次解析结果
-    pub clash_report: String,
     clash_rx: Option<Receiver<Result<String, String>>>,
-    /// ClashCore 面板：一键自检结果（内核 + 本机端口）
-    pub clash_detect_report: String,
 }
 
 impl PluginsState {
@@ -62,9 +56,6 @@ impl PluginsState {
             capy_help: false,
             items: Vec::new(),
             selected: None,
-            status: String::new(),
-            status_at: None,
-            status_bad: false,
             key_draft: String::new(),
             key_visible: false,
             probing: false,
@@ -76,10 +67,9 @@ impl PluginsState {
             capy_cookie: String::new(),
             clash_sub: String::new(),
             clash_endpoint: String::new(),
+            clash_route: String::new(),
             clash_parsing: false,
-            clash_report: String::new(),
             clash_rx: None,
-            clash_detect_report: String::new(),
         };
         s.refresh();
         s
@@ -97,15 +87,11 @@ impl PluginsState {
     }
 
     pub fn note_ok(&mut self, msg: impl Into<String>) {
-        self.status = msg.into();
-        self.status_at = Some(Instant::now());
-        self.status_bad = false;
+        crate::ui::toast::success(msg);
     }
 
     pub fn note_err(&mut self, msg: impl Into<String>) {
-        self.status = msg.into();
-        self.status_at = Some(Instant::now());
-        self.status_bad = true;
+        crate::ui::toast::error(msg);
     }
 
     pub fn open(&mut self, id: &str) {
@@ -174,31 +160,15 @@ impl PluginsState {
     /// 一键自检：找出本机内核与正在监听的代理端口，自动填好端点并开启全部出口。
     /// 端口探测都是本机回环连接，很快，直接在 UI 线程做即可。
     pub fn auto_detect_clash(&mut self) {
-        let (core, port) = crate::clash::diagnose();
-        let core_name = core
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string());
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(name) = core_name {
-            parts.push(format!("内核：{name}"));
-        } else {
-            parts.push("未找到内核".into());
-        }
+        let (_, port) = crate::clash::diagnose();
         if let Some(ep) = port {
-            parts.push(format!("本机代理：{ep}"));
             // 自动填端点并开启「全部出口」，用户不必知道端口是多少
             self.clash_endpoint = ep.clone();
             let _ = crate::clash::set_endpoint(&ep);
             let _ = crate::clash::set_mode(crate::clash::Mode::All);
-            self.clash_detect_report = format!("检测完成 · {} · 已自动启用", parts.join(" · "));
-            self.note_ok("代理已自动配置完成");
+            crate::ui::toast::plain(format!("代理已启用 · {ep}"));
         } else {
-            self.clash_detect_report = format!(
-                "检测完成 · {} · 未发现正在监听的端口，请先启动 Clash / Mihomo",
-                parts.join(" · ")
-            );
-            self.note_err("未检测到本机代理端口");
+            self.note_err("未找到 Clash / Mihomo 请先启动");
         }
     }
 
@@ -209,7 +179,7 @@ impl PluginsState {
         }
         let _ = crate::clash::set_subscription(&self.clash_sub.clone());
         self.clash_parsing = true;
-        self.clash_report.clear();
+        crate::ui::toast::info("正在解析订阅…");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(crate::clash::refresh());
@@ -220,16 +190,14 @@ impl PluginsState {
     fn poll_clash(&mut self) {
         let Some(rx) = &self.clash_rx else { return };
         match rx.try_recv() {
-            Ok(Ok(msg)) => {
+            Ok(Ok(_)) => {
                 self.clash_parsing = false;
                 self.clash_rx = None;
-                self.clash_report = format!("解析成功：{msg}");
-                self.note_ok("订阅解析完成");
+                crate::ui::toast::success("解析成功");
             }
             Ok(Err(e)) => {
                 self.clash_parsing = false;
                 self.clash_rx = None;
-                self.clash_report = e.clone();
                 self.note_err(e);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -295,7 +263,6 @@ pub fn page(ui: &mut egui::Ui, model: &mut Model) {
             }
             model.plugins.poll_probe();
             model.plugins.poll_clash();
-            toast(ui, &mut model.plugins);
             if model.plugins.custom_edit.is_some() {
                 custom_form(ui, model);
             } else if model.plugins.selected.is_some() {
@@ -1547,25 +1514,11 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
 
     // 快速配置：把「我该填什么端口」这个最大门槛收成一次点击。
     card(ui, |ui| {
-        section_title(ui, "快速配置", "一键检测本机代理，自动填好端口并启用");
+        section_title(ui, "快速配置", "");
         ui.add_space(6.0);
         if button(ui, "一键检测并启用", 152.0, 30.0, Tone::Primary).clicked() {
             s.auto_detect_clash();
         }
-        if !s.clash_detect_report.is_empty() {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(&s.clash_detect_report)
-                    .size(Txt::Caption.size())
-                    .color(t::MUTED),
-            );
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("只在用 -ads 广告模型时需要；只用普通模型可不开启。")
-                .size(Txt::Caption.size())
-                .color(t::FAINT),
-        );
     });
 
     card(ui, |ui| {
@@ -1646,22 +1599,11 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     });
 
     card(ui, |ui| {
-        section_title(
-            ui,
-            "订阅",
-            "兼容 Clash / Mihomo YAML 与 Base64 分享链接（VMess / VLESS / SS / Trojan）",
-        );
+        section_title(ui, "订阅", "");
         if s.clash_sub.is_empty() {
             s.clash_sub = crate::clash::subscription();
         }
-        field(
-            ui,
-            "订阅地址",
-            "https://.../clash.yaml 或 .../sub?token=...",
-            &mut s.clash_sub,
-            "clash-sub",
-            true,
-        );
+        field(ui, "订阅地址", "", &mut s.clash_sub, "clash-sub", true);
         ui.horizontal(|ui| {
             if button(ui, "保存订阅", 88.0, 28.0, Tone::Primary).clicked() {
                 match crate::clash::set_subscription(&s.clash_sub.clone()) {
@@ -1688,37 +1630,17 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 ui.add(egui::Spinner::new().size(13.0).color(t::MUTED));
             }
         });
-        if !s.clash_report.is_empty() {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(&s.clash_report)
-                    .size(Txt::Caption.size())
-                    .color(t::MUTED),
-            );
-        }
         ui.add_space(8.0);
-        ui.label(
-            RichText::new("解析规则")
-                .size(Txt::Label.size())
-                .color(t::TEXT2),
-        );
-        ui.horizontal(|ui| {
-            for (label, val) in [("美国出口", "us"), ("自动选择", "auto"), ("直连", "direct")]
-            {
-                let on = crate::clash::route() == val;
-                if button(
-                    ui,
-                    label,
-                    82.0,
-                    26.0,
-                    if on { Tone::Primary } else { Tone::Secondary },
-                )
-                .clicked()
-                {
-                    let _ = crate::clash::set_route(val);
-                }
+        if s.clash_route.is_empty() {
+            s.clash_route = crate::clash::route();
+        }
+        field(ui, "解析规则", "", &mut s.clash_route, "clash-route", true);
+        if button(ui, "保存规则", 82.0, 26.0, Tone::Secondary).clicked() {
+            match crate::clash::set_route(&s.clash_route.clone()) {
+                Ok(()) => s.note_ok("解析规则已保存"),
+                Err(e) => s.note_err(format!("保存失败：{e}")),
             }
-        });
+        }
         if !nodes.is_empty() {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
@@ -1734,7 +1656,7 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
 
     if mode == crate::clash::Mode::Plugins {
         card(ui, |ui| {
-            section_title(ui, "走代理的插件", "只代理勾选的插件，其余直连");
+            section_title(ui, "代理插件", "");
             let items: Vec<plugins::Plugin> = s
                 .items
                 .iter()
@@ -1984,42 +1906,6 @@ fn switch(ui: &mut egui::Ui, on: bool) -> bool {
     } else {
         on
     }
-}
-
-fn toast(ui: &mut egui::Ui, s: &mut PluginsState) {
-    let Some(at) = s.status_at else { return };
-    if at.elapsed().as_secs_f32() > 3.6 {
-        s.status_at = None;
-        return;
-    }
-    if s.status.is_empty() {
-        return;
-    }
-    let (bg, br, tx) = if s.status_bad {
-        (t::DEL_BG, Color32::from_rgb(0xF2, 0xC9, 0xC9), t::DEL_TX)
-    } else {
-        (t::GRN_CHIP_BG, t::GRN_CHIP_BR, t::GRN_CHIP_TX)
-    };
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, br))
-        .rounding(Rounding::same(9.0))
-        .inner_margin(egui::Margin::symmetric(11.0, 7.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                if s.status_bad {
-                    icons::warning(&ui.painter_at(r), r.center(), 6.0, tx);
-                } else {
-                    icons::check(&ui.painter_at(r), r.center(), 6.0, tx);
-                }
-                ui.label(RichText::new(&s.status).size(Txt::Caption.size()).color(tx));
-            });
-        });
-    ui.add_space(10.0);
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(120));
 }
 
 /// 凭据弹窗：请求因 Key 缺失/失效被打回时自动出现，用户当场处理完再继续。

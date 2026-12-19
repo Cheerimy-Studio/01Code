@@ -393,6 +393,13 @@ impl App {
                 model.plugins.open(&v);
             }
         }
+        // 右下角 toast 演示：C01_TOAST_DEMO=1 一次投喂四种颜色（截图核对用）
+        if std::env::var("C01_TOAST_DEMO").is_ok() {
+            crate::ui::toast::plain("代理已启用 · 127.0.0.1:7890");
+            crate::ui::toast::info("正在解析订阅…");
+            crate::ui::toast::success("解析成功");
+            crate::ui::toast::error("未找到 Clash / Mihomo 请先启动");
+        }
         // 凭据弹窗演示：C01_PLUGIN_AUTH=zai
         if let Ok(v) = std::env::var("C01_PLUGIN_AUTH") {
             model.page = model::Page::Chat;
@@ -690,6 +697,8 @@ impl eframe::App for App {
         if self.model.modal.is_none() {
             ui::plugins::auth_modal(ctx, &mut self.model);
         }
+        // 右下角信息提示：所有页面共用的浮层，最后绘制以盖在内容之上
+        ui::toast::show(ctx);
         // 2.1 打字机推进(单次返回的流式呈现,低刷新率)
         if self.model.is_typing() {
             self.model.tick();
