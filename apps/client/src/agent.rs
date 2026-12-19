@@ -4736,14 +4736,16 @@ mod tests {
         );
         assert!(out.ok, "{}", out.detail);
         assert!(out.detail.contains("01code-smoke"));
-        // 附加环境变量应生效
+        // 附加环境变量应生效。变量名必须以字母/下划线开头：以数字开头时
+        // POSIX shell 会把 `$01CODE_ENV` 解析成位置参数 `$0` + 字面量，
+        // 在 Linux CI 上输出 `sh1CODE_ENV` 导致误判（Windows 的 %VAR% 无此问题）。
         let env_cmd = if cfg!(windows) {
-            "echo %01CODE_ENV%"
+            "echo %C01_TEST_ENV%"
         } else {
-            "echo $01CODE_ENV"
+            "echo $C01_TEST_ENV"
         };
         let env_out = run_command(
-            &json!({"command": env_cmd, "env": {"01CODE_ENV": "env-ok"}, "timeout_secs": 15}),
+            &json!({"command": env_cmd, "env": {"C01_TEST_ENV": "env-ok"}, "timeout_secs": 15}),
             true,
             None,
         );
