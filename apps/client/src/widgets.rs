@@ -305,16 +305,20 @@ impl PillStyle {
         (w + style.pad_x * 2.0).ceil()
     }
     /// 在 rect 内画胶囊。
+    ///
+    /// 描边必须内缩半个像素：egui 的 stroke 以 rect 边界为中心向两侧各铺 0.5px，
+    /// 若直接用原始 rect，最外半圈会落在控件分配区域之外而被裁掉，
+    /// 表现为「带边框的标签顶部/边缘缺一条线」。背景仍用原始 rect，
+    /// 这样多个 pill 紧挨时不会露出缝隙。
+    /// 圆角优先用调用方设置的 `style.rounding`，未设置才退回胶囊（高度的一半）。
     pub fn paint(p: &Painter, rect: Rect, text: &str, style: &PillStyle) {
-        p.add(Shape::rect_filled(
-            rect,
-            Rounding::same(rect.height() * 0.5),
-            style.bg,
-        ));
+        let rounding = style.rounding.unwrap_or_else(|| rect.height() * 0.5);
+        p.add(Shape::rect_filled(rect, Rounding::same(rounding), style.bg));
         if let Some(br) = style.border {
+            // 内缩 0.5px 让整条描边落在 rect 内；圆角同步减小，避免描边和背景圆角错位
             p.add(Shape::rect_stroke(
-                rect,
-                Rounding::same(rect.height() * 0.5),
+                rect.shrink(0.5),
+                Rounding::same((rounding - 0.5).max(0.0)),
                 Stroke::new(1.0_f32, br),
             ));
         }

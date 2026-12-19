@@ -176,6 +176,17 @@ pub fn open_dir() {
 }
 
 /// 内置插件：随客户端发布，清单不可改，只允许填写凭据与启用/停用。
+///
+/// 新增插件的规范（UI 无需改动，标题栏会自动按 `kind` 归类标签）：
+/// - 必填：`id`（唯一、小写短横线）、`name`、`kind`、`description`、`version`、`author`。
+/// - `kind` 决定详情面板与标题栏标签：`provider`（模型通道，配置 `provider` 对象）、
+///   `fai`（前置网关）、`clash`（出口代理）。其它值按普通 provider 处理。
+/// - 模型通道必须带 `provider.{base_url, chat_path, auth}`；`models` 每项含
+///   `id`（含领域前缀）、`label`、`free`、`ctx`，可选 `vision`。`base_url`
+///   仅接受 HTTPS，回环地址需 `driver:"capy"` 才放行（见 `parse_provider`）。
+/// - `domain` 决定模型 ID 前缀；缺省用 `id`。凭据只进系统钥匙串，不写清单。
+/// - 详情标题栏的类型→标签映射集中在 `ui/plugins.rs::header_tags`，新增 `kind`
+///   时只改那一处，避免每个插件各写一套绘制。
 fn builtins() -> Vec<Value> {
     vec![
         json!({

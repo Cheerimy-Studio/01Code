@@ -24,7 +24,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_STEPS: usize = 12;
+/// 单轮工具调用步数上限。长任务（重构、批量改文件、跑测试定位问题）常常
+/// 超过十来步，旧值 12 会让模型被迫在半途停下。提到 64 后仍有上限兜底，
+/// 避免接口异常时无限循环；到顶时提示用户发「继续」接着做，进度不会丢。
+const MAX_STEPS: usize = 64;
 const MAX_TOOL_OUTPUT: usize = 64 * 1024;
 /// 单轮请求里历史消息的总字节上限，避免多次大文件读取把上下文撑爆。
 const MAX_CONTEXT_BYTES: usize = 768 * 1024;
@@ -529,7 +532,7 @@ fn run_turn(
             if step + 1 == MAX_STEPS {
                 let _ = tx.send(Event::Sys {
                     sid: sid.to_string(),
-                    text: "已达到最大工具调用步数，请继续发送指令".into(),
+                    text: format!("本轮已调用 {MAX_STEPS} 步工具，进度已保留。发「继续」接着做。"),
                 });
             }
             continue;
@@ -1067,7 +1070,7 @@ fn simulation_prompt(mode: u8) -> String {
 [沙盒权限]\n\
 {access}\n\
 - 动作由沙盒真实执行并返回结果；执行完先看结果再决定下一步，不要假设成功。\n\
-- 单轮最多 12 个动作，优先做最有价值的那几个。\n\
+- 长任务要一路做到底：不要因为动作多就中途停下；用 set_plan 记录阶段，边做边更新状态。\n\
 - 改完要给出可验证的依据（测试、构建或命令的真实输出）；失败就读错误再调整。\n\
 - 最终回答使用用户的语言，简短说明做了什么、怎么验证、还有什么没做。\n",
         actions = actions,
@@ -1111,7 +1114,7 @@ Access: {}\n\
 \n\
 Rules:\n\
 - Workflow: inspect first (list_files / search_files / read_file) → plan multi-step work → make one focused edit → verify with a real command → summarize.\n\
-- You have at most 12 tool steps per user message; spend them on the highest-value calls.\n\
+- Long tasks: keep going across many tool calls until the job is actually done; do not stop early just because it is taking a while. Use set_plan to track phases and update step status as you progress. Work deliberately, but never hand back a half-finished task with an excuse.\n\
 - Search with search_files instead of shelling out to grep/find when you only need to locate text or a file name.\n\
 - A request about files, directories, command output or a web page must be answered from a tool result in this session, not from memory or assumption. If you have not called a tool for it yet, call one now.\n\
 - Call tools directly. Do not ask for permission first; the client itself handles approvals.\n\

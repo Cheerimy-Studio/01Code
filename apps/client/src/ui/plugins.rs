@@ -896,6 +896,129 @@ fn plugin_card(
     }
 }
 
+/// 插件详情标题栏：所有插件共用这一处绘制。
+///
+/// 图标与文字放进同一个 44px 行盒并垂直居中（过去文字按 top 对齐，
+/// 两行标题的 Capy 看起来整体偏上）；能力标签的类型→标签映射集中在
+/// `header_tags`，新增插件时只改一处，不再散落在详情函数里。
+fn detail_header(ui: &mut egui::Ui, p: &plugins::Plugin) {
+    const ICON: f32 = 44.0;
+    // 标题区整体略微下移：让图标、名称、描述、标签在卡片里视觉重心偏低一点，
+    // 与页面上方「返回列表」一行的留白更均衡（Capy 这类两行标题尤其明显）。
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(ICON), Sense::hover());
+        ui.painter()
+            .rect_filled(r, Rounding::same(12.0), t::SKY_CHIP_BG);
+        icons::globe(&ui.painter_at(r), r.center(), 19.0, t::ACCENT);
+        ui.add_space(2.0);
+
+        // 主方向垂直居中、交叉方向左对齐：文字块相对图标上下居中
+        let mut layout = Layout::top_down(Align::Min);
+        layout.main_align = Align::Center;
+        let width = ui.available_width();
+        ui.allocate_ui_with_layout(Vec2::new(width, ICON), layout, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(&p.name)
+                        .size(Txt::Title.size())
+                        .color(t::TEXT)
+                        .strong(),
+                );
+                if p.builtin {
+                    widgets::chip(ui, "内置", widgets::Chip::Plain);
+                }
+                widgets::chip(ui, &format!("V{}", p.version), widgets::Chip::Plain);
+                if !p.author.is_empty() {
+                    widgets::chip(ui, &format!("by {}", p.author), widgets::Chip::Plain);
+                }
+            });
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(&p.description)
+                    .size(Txt::Label.size())
+                    .color(t::MUTED),
+            );
+        });
+    });
+
+    let tags = header_tags(p);
+    if !tags.is_empty() {
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            for tag in tags {
+                match tag {
+                    HeaderTag::Chip(text, kind) => widgets::chip(ui, &text, kind),
+                    HeaderTag::Mono(text) => mono_chip(ui, &text),
+                }
+            }
+        });
+    }
+}
+
+/// 标题栏能力标签。所有标签最终都走 `PillStyle`，因此描边内缩、
+/// 圆角与垂直中线的修复对全部插件同时生效。
+enum HeaderTag {
+    Chip(String, widgets::Chip),
+    Mono(String),
+}
+
+/// 插件类型到标题栏标签的唯一映射。规范化开发插件时，
+/// 新增 kind 只在这里追加分支，不必改详情页布局。
+fn header_tags(p: &plugins::Plugin) -> Vec<HeaderTag> {
+    let mut out = Vec::new();
+    match p.kind.as_str() {
+        "fai" => {
+            out.push(HeaderTag::Chip("前置网关".into(), widgets::Chip::Sky));
+            let running = crate::capy::running();
+            out.push(HeaderTag::Chip(
+                (if running { "运行中" } else { "未启动" }).into(),
+                if running {
+                    widgets::Chip::Green
+                } else {
+                    widgets::Chip::Plain
+                },
+            ));
+            out.push(HeaderTag::Mono(format!("127.0.0.1:{}", crate::capy::PORT)));
+        }
+        "clash" => {
+            out.push(HeaderTag::Chip("出口代理".into(), widgets::Chip::Sky));
+            let off = crate::clash::mode() == crate::clash::Mode::Off;
+            out.push(HeaderTag::Chip(
+                format!("策略：{}", crate::clash::mode().label()),
+                if off {
+                    widgets::Chip::Plain
+                } else {
+                    widgets::Chip::BlueOutline
+                },
+            ));
+            out.push(HeaderTag::Mono(crate::clash::endpoint()));
+        }
+        _ => {}
+    }
+    if let Some(prov) = &p.provider {
+        out.push(HeaderTag::Mono(prov.base_url.clone()));
+        out.push(HeaderTag::Mono(prov.chat_path.clone()));
+        out.push(HeaderTag::Chip("OpenAI 兼容".into(), widgets::Chip::Sky));
+        if prov.driver == "capy" {
+            out.push(HeaderTag::Chip("Account".into(), widgets::Chip::Sky));
+        } else {
+            match prov.auth {
+                plugins::AuthKind::Bearer => {
+                    out.push(HeaderTag::Chip(
+                        "API Key".into(),
+                        widgets::Chip::BlueOutline,
+                    ));
+                }
+                plugins::AuthKind::None => {
+                    out.push(HeaderTag::Chip("免鉴权".into(), widgets::Chip::Plain));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn detail(ui: &mut egui::Ui, model: &mut Model) {
     let Some(p) = model.plugins.item() else {
         return;
@@ -910,93 +1033,9 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
         return;
     }
     ui.add_space(2.0);
-    card(ui, |ui| {
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-            ui.painter()
-                .rect_filled(r, Rounding::same(12.0), t::SKY_CHIP_BG);
-            icons::globe(&ui.painter_at(r), r.center(), 19.0, t::ACCENT);
-            ui.add_space(2.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&p.name)
-                            .size(Txt::Title.size())
-                            .color(t::TEXT)
-                            .strong(),
-                    );
-                    if p.builtin {
-                        widgets::chip(ui, "内置", widgets::Chip::Plain);
-                    }
-                    widgets::chip(ui, &format!("V{}", p.version), widgets::Chip::Plain);
-                    if !p.author.is_empty() {
-                        widgets::chip(ui, &format!("by {}", p.author), widgets::Chip::Plain);
-                    }
-                });
-                ui.add_space(1.0);
-                ui.label(
-                    RichText::new(&p.description)
-                        .size(Txt::Label.size())
-                        .color(t::MUTED),
-                );
-            });
-        });
-        if p.kind == "fai" {
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                widgets::chip(ui, "前置网关", widgets::Chip::Sky);
-                widgets::chip(
-                    ui,
-                    if crate::capy::running() {
-                        "运行中"
-                    } else {
-                        "未启动"
-                    },
-                    if crate::capy::running() {
-                        widgets::Chip::Green
-                    } else {
-                        widgets::Chip::Plain
-                    },
-                );
-                mono_chip(ui, &format!("127.0.0.1:{}", crate::capy::PORT));
-            });
-        } else if p.kind == "clash" {
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                widgets::chip(ui, "出口代理", widgets::Chip::Sky);
-                widgets::chip(
-                    ui,
-                    &format!("策略：{}", crate::clash::mode().label()),
-                    if crate::clash::mode() == crate::clash::Mode::Off {
-                        widgets::Chip::Plain
-                    } else {
-                        widgets::Chip::BlueOutline
-                    },
-                );
-                mono_chip(ui, &crate::clash::endpoint());
-            });
-        }
-        if let Some(prov) = &p.provider {
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                mono_chip(ui, &prov.base_url);
-                mono_chip(ui, &prov.chat_path);
-                widgets::chip(ui, "OpenAI 兼容", widgets::Chip::Sky);
-                if prov.driver == "capy" {
-                    widgets::chip(ui, "Account", widgets::Chip::Sky);
-                } else {
-                    match prov.auth {
-                        plugins::AuthKind::Bearer => {
-                            widgets::chip(ui, "API Key", widgets::Chip::BlueOutline);
-                        }
-                        plugins::AuthKind::None => {
-                            widgets::chip(ui, "免鉴权", widgets::Chip::Plain);
-                        }
-                    }
-                }
-            });
-        }
-    });
+    // 所有插件（provider / fai / clash / capy）共用同一个标题栏绘制入口，
+    // 图标、标题、描述、能力标签的垂直位置与 pill 描边因此只有一处实现。
+    card(ui, |ui| detail_header(ui, &p));
 
     // 非模型通道插件：各自的面板（前置 / 出口代理）
     if p.kind == "fai" {
