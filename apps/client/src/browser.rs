@@ -626,26 +626,25 @@ fn pid_matches_profile(pid: u32, profile: &Path) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        return fs::read(format!("/proc/{pid}/cmdline"))
+        fs::read(format!("/proc/{pid}/cmdline"))
             .map(|b| {
                 String::from_utf8_lossy(&b)
                     .to_lowercase()
                     .contains(&profile)
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
     #[cfg(target_os = "macos")]
     {
         let out = Command::new("ps")
             .args(["-p", &pid.to_string(), "-o", "command="])
             .output();
-        return out
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .to_lowercase()
-                    .contains(&profile)
-            })
-            .unwrap_or(false);
+        out.map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains(&profile)
+        })
+        .unwrap_or(false)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {

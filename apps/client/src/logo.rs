@@ -229,6 +229,7 @@ pub fn apply_window_icons() {
 #[cfg(not(windows))]
 pub fn apply_window_icons() {}
 
+#[cfg(windows)]
 fn write_ico(path: &std::path::Path, rgba: &[u8], size: usize) -> bool {
     let row = size * 4;
     let xor_len = row * size;
