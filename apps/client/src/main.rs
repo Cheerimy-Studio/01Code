@@ -8,6 +8,7 @@ mod capy;
 mod clash;
 mod config;
 mod events;
+mod fonts;
 mod gateway;
 mod history;
 mod icons;
@@ -50,8 +51,6 @@ struct App {
     screenshot_at: std::time::Instant,
     screenshot_requested: bool,
     history_at: std::time::Instant,
-    /// IME 预编辑是否仍在缓冲里（配合 `normalize_ime_events` 判断空上屏）
-    ime_preedit: bool,
 }
 
 impl App {
@@ -449,7 +448,7 @@ impl App {
             };
             model.ads.current = Some(crate::ads::Ad {
                 id: "demo-ad".into(),
-                title: format!("{} · 01Code 专属优惠", theme::GATEWAY_NAME),
+                title: "言灵中转 · 01Code 专属优惠".into(),
                 body: "通过 01Code 调用模型可享专属折扣。活动期间使用官方客户端发起请求，费用自动按优惠价结算。".into(),
                 badge: "01Code 专属".into(),
                 cta: "查看活动".into(),
@@ -522,7 +521,6 @@ impl App {
             new_task_at: std::env::var("CODING01_NEW")
                 .is_ok()
                 .then(std::time::Instant::now),
-            ime_preedit: false,
         }
     }
 }
@@ -596,9 +594,6 @@ fn force_window_size(_w: f32, _h: f32) {}
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 进入任何界面之前先把 IME 上屏事件改写掉：egui 0.27 的 CompositionEnd
-        // 游标判断会在粘贴/Unicode 输入后吞字（详见 `normalize_ime_events`）。
-        ctx.input_mut(|i| ui::chat::normalize_ime_events(&mut i.events, &mut self.ime_preedit));
         if let Ok(path) = std::env::var("CODING01_SCREENSHOT") {
             let delay = std::env::var("CODING01_SCREENSHOT_DELAY")
                 .ok()
@@ -770,110 +765,10 @@ fn setup_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+/// 字体全部来自 `fonts` 模块的内置文件，不再读取系统字体目录：
+/// 换机器、换系统语言、系统字体被替换都不会改变字宽、行高与居中基准。
 fn setup_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    // 无衬线中文(UI)
-    if let Some(bytes) = load_font(&["msyh.ttc", "msyhl.ttc", "simhei.ttf", "Deng.ttf"]) {
-        fonts
-            .font_data
-            .insert("cjk".to_string(), egui::FontData::from_static(bytes));
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .push("cjk".to_string());
-        }
-    }
-    // 宋体/衬线正文：用于 AI 回复与 Markdown，UI 仍保持无衬线
-    if let Some(bytes) = load_serif_font() {
-        fonts
-            .font_data
-            .insert("serifcjk".to_string(), egui::FontData::from_static(bytes));
-        let fam = egui::FontFamily::Name("o1serif".into());
-        let list = fonts.families.entry(fam).or_default();
-        list.push("serifcjk".to_string());
-        list.push("cjk".to_string());
-    }
-    // 粗体(标题/强调)
-    if let Some(bytes) = load_font(&["msyhbd.ttc", "msyh.ttc", "simhei.ttf"]) {
-        fonts
-            .font_data
-            .insert("boldcjk".to_string(), egui::FontData::from_static(bytes));
-        let fam = egui::FontFamily::Name("o1bold".into());
-        let list = fonts.families.entry(fam).or_default();
-        list.push("boldcjk".to_string());
-        list.push("cjk".to_string());
-    }
-    let fallback = fonts
-        .families
-        .get(&egui::FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    fonts
-        .families
-        .entry(egui::FontFamily::Name("o1bold".into()))
-        .or_insert_with(|| fallback.clone());
-    fonts
-        .families
-        .entry(egui::FontFamily::Name("o1serif".into()))
-        .or_insert(fallback);
-    ctx.set_fonts(fonts);
-}
-
-fn load_serif_font() -> Option<&'static [u8]> {
-    for path in [
-        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/arphic/uming.ttc",
-        "/System/Library/Fonts/Supplemental/Songti.ttc",
-        "/System/Library/Fonts/STSong.ttf",
-    ] {
-        if let Some(bytes) = map_or_read(path) {
-            return Some(bytes);
-        }
-    }
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
-    for name in ["simsun.ttc", "simfang.ttf", "simkai.ttf", "STSONG.TTF"] {
-        let path = format!("{}\\Fonts\\{}", windir, name);
-        if let Some(bytes) = map_or_read(&path) {
-            return Some(bytes);
-        }
-    }
-    None
-}
-
-fn load_font(names: &[&str]) -> Option<&'static [u8]> {
-    for path in [
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-    ] {
-        if let Some(bytes) = map_or_read(path) {
-            return Some(bytes);
-        }
-    }
-
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
-    for name in names {
-        let path = format!("{}\\Fonts\\{}", windir, name);
-        if let Some(bytes) = map_or_read(&path) {
-            return Some(bytes);
-        }
-    }
-    None
-}
-
-/// 字体文件只读映射，避免把 16–19 MB 字体复制进私有堆；失败时回退到普通读取。
-fn map_or_read(path: &str) -> Option<&'static [u8]> {
-    if let Ok(file) = std::fs::File::open(path) {
-        if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
-            let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
-            return Some(&map[..]);
-        }
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-    Some(bytes)
+    ctx.set_fonts(fonts::definitions());
 }
 
 /// 必须在创建窗口前开启 DPI 感知:否则 winit 在创建之后切换感知,

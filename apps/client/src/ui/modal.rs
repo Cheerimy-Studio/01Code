@@ -112,48 +112,29 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                 .show(ui, |ui| {
                     ui.set_min_width((width - 28.0).max(240.0));
                     ui.add_space(10.0);
-                    // 标题行自绘：标题、右侧「已连接」胶囊共用同一条真实墨迹中线；
-                    // 胶囊走全站 PillStyle（描边内缩、文字居中），不再用 Frame+label 拼。
-                    let (hrow, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
-                    let hp = ui.painter_at(hrow);
-                    let hy = hrow.center().y;
-                    let title_text = if s.key_configured {
-                        t::GATEWAY_NAME
-                    } else {
-                        "连接多模型反代聚合前置网关"
-                    };
-                    let title_font = t::bold(19.0);
-                    let max_title = if s.key_configured {
-                        (hrow.width() - 84.0).max(80.0)
-                    } else {
-                        hrow.width()
-                    };
-                    let fitted =
-                        crate::widgets::ellipsize_tail(&hp, title_text, &title_font, max_title);
-                    crate::widgets::draw_text_centered_y(
-                        &hp,
-                        hrow.left(),
-                        hy,
-                        &fitted,
-                        title_font,
-                        t::TEXT,
-                    );
-                    if s.key_configured {
-                        let style = crate::widgets::PillStyle::new(
-                            Txt::Caption.font(),
-                            t::GRN_CHIP_BG,
-                            t::GRN_CHIP_TX,
-                        )
-                        .border(t::GRN_CHIP_BR)
-                        .height(20.0);
-                        let w = crate::widgets::PillStyle::width_for(&hp, "已连接", &style);
-                        let pill = egui::Rect::from_min_size(
-                            egui::Pos2::new(hrow.right() - w, hy - 10.0),
-                            Vec2::new(w, 20.0),
-                        );
-                        crate::widgets::PillStyle::paint(&hp, pill, "已连接", &style);
-                    }
+                    ui.horizontal(|ui| {
+                        ui.heading(if s.key_configured {
+                            "言灵中转"
+                        } else {
+                            "连接言灵中转"
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if s.key_configured {
+                                egui::Frame::none()
+                                    .fill(t::GRN_CHIP_BG)
+                                    .stroke(Stroke::new(1.0_f32, t::GRN_CHIP_BR))
+                                    .rounding(999.0)
+                                    .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new("已连接")
+                                                .size(Txt::Caption.size())
+                                                .color(t::GRN_CHIP_TX),
+                                        );
+                                    });
+                            }
+                        });
+                    });
                     if !s.key_configured {
                         ui.add_space(8.0);
                         ui.label(

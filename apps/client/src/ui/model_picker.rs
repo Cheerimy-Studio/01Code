@@ -97,14 +97,14 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
     // 未登录时也不隐藏选择器：插件模型通道不需要言灵账号
     if !model.settings.key_configured & crate::plugins::model_ids().is_empty() {
         model.model_picker_open = false;
-        let label = concat!("登录", "多模型反代聚合前置网关");
+        let label = "登录言灵中转";
         let font = Txt::Label.font();
         let text_w = ui
             .painter()
             .layout_no_wrap(label.into(), font.clone(), t::TEXT2)
             .size()
             .x;
-        let width = (text_w + 40.0).clamp(136.0, 280.0);
+        let width = (text_w + 40.0).clamp(136.0, 220.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
         let p = ui.painter_at(rect);
         let hover = resp.hovered();
@@ -113,7 +113,11 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
             Rounding::same(15.0),
             if hover { t::HOVER } else { t::WHITE },
         ));
-        crate::widgets::stroke_rect(&p, rect, 15.0, t::BORDER);
+        p.add(Shape::rect_stroke(
+            rect,
+            Rounding::same(15.0),
+            Stroke::new(1.0_f32, t::BORDER),
+        ));
         let color = if hover { t::ACCENT_DEEP } else { t::TEXT2 };
         let w = p
             .layout_no_wrap(label.to_string(), font.clone(), color)
@@ -244,84 +248,42 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                 .show(ui, |ui| {
                     ui.set_width(320.0);
                     ui.add_space(3.0);
-                    // 标题区两行：网关名称 + 副标题；API 徽标与右侧数量都对齐第一行中线。
-                    // 三处文字与徽标共用 `widgets` 的真实字形墨迹中线，不再出现
-                    // 「标题靠上、徽标偏低」的半格错位。
-                    let (head, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
-                    let p = ui.painter_at(head);
-                    let tx = head.left() + 8.0;
-                    let title_cy = head.top() + 12.0;
-                    let sub_cy = head.top() + 27.0;
-                    let title_font = t::bold(Txt::Section.size());
+                    let (row, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+                    let p = ui.painter_at(row);
                     let title_text = if model.settings.key_configured {
-                        t::GATEWAY_NAME
+                        "言灵中转"
                     } else {
                         "插件模型通道"
                     };
-                    // 右侧给「N 个」预留固定宽度，标题过宽时尾部省略
-                    let count_reserve = 48.0;
-                    let badge_reserve = 44.0;
-                    let max_title = (head.width() - 8.0 - badge_reserve - count_reserve).max(60.0);
-                    let title_w = p
+                    let tx = row.left() + 8.0;
+                    // 标题也走统一光学居中；宽度裁到「API」徽标之前
+                    let title_font = Txt::Section.font();
+                    let title = p
                         .layout_no_wrap(title_text.into(), title_font.clone(), t::TEXT)
                         .size()
-                        .x;
-                    let shown_title = if title_w > max_title {
-                        // 字符级截断，不依赖裁剪矩形硬切半个字
-                        let chars: Vec<char> = title_text.chars().collect();
-                        let mut end = chars.len();
-                        loop {
-                            let mut s: String = chars[..end].iter().collect();
-                            if end < chars.len() {
-                                s.push('…');
-                            }
-                            if p.layout_no_wrap(s.clone(), title_font.clone(), t::TEXT)
-                                .size()
-                                .x
-                                <= max_title
-                                || end == 0
-                            {
-                                break s;
-                            }
-                            end -= 1;
-                        }
-                    } else {
-                        title_text.to_string()
-                    };
-                    let drawn_w = widgets::draw_text_centered_y(
+                        .x
+                        .min(row.width() - 80.0);
+                    widgets::draw_text_centered_clipped(
                         &p,
                         tx,
-                        title_cy,
-                        &shown_title,
+                        row.center().y,
+                        title_text,
                         title_font,
                         t::TEXT,
-                    );
-                    // 副标题紧贴名称下方，同左边线；与名称共用光学中线基准
-                    widgets::draw_text_centered_y(
-                        &p,
-                        tx,
-                        sub_cy,
-                        t::GATEWAY_TAGLINE,
-                        Txt::Micro.font(),
-                        t::FAINT,
+                        title,
                     );
                     if model.settings.key_configured {
-                        // API 徽标：走全站 PillStyle（描边内缩 + 文字光学居中），
-                        // 几何中心直接取标题行中线 → 与网关名称严格同高。
+                        let chip = Rect::from_center_size(
+                            Pos2::new(tx + title + 8.0 + 15.0, row.center().y),
+                            Vec2::new(30.0, 16.0),
+                        );
                         let style = crate::widgets::PillStyle::new(
                             Txt::Badge.font(),
                             t::SELECTED,
-                            t::ACCENT_INK,
+                            t::MUTED,
                         )
-                        .rounding(9.0)
-                        .height(18.0)
-                        .pad_x(7.0);
-                        let bw = crate::widgets::PillStyle::width_for(&p, "API", &style);
-                        let chip = egui::Rect::from_center_size(
-                            Pos2::new(tx + drawn_w + 8.0 + bw * 0.5, title_cy),
-                            Vec2::new(bw, style.height),
-                        );
+                        .rounding(8.0);
                         crate::widgets::PillStyle::paint(&p, chip, "API", &style);
                     }
                     let total_rows =
@@ -335,14 +297,14 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                             .x;
                         widgets::draw_text_centered_y(
                             &p,
-                            head.right() - 8.0 - w,
-                            title_cy,
+                            row.right() - 8.0 - w,
+                            row.center().y,
                             &txt,
                             font,
                             t::FAINT,
                         );
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(2.0);
                     ui.separator();
                     ui.add_space(3.0);
                     ui.horizontal(|ui| {
@@ -370,7 +332,7 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                                     RichText::new(if model.settings.key_configured {
                                         "暂无模型列表"
                                     } else {
-                                        "未登录：可先用插件模型，或登录多模型反代聚合前置网关"
+                                        "未登录：可先用插件模型，或登录言灵中转"
                                     })
                                     .size(Txt::Caption.size())
                                     .color(t::MUTED),

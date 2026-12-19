@@ -485,36 +485,27 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                         Vec2::splat(26.0),
                     ),
                 );
-                // 品牌名与 Code 徽标都走全站真实墨迹中线，与 logo 方块同高同心；
-                // 不再用 galley 原始顶边 + 手调 1px 的方式，字号一变也不会偏。
-                let name_font = t::bold(15.5);
-                let name_w = p
-                    .layout_no_wrap("01 编码".into(), name_font.clone(), t::TEXT)
-                    .size()
-                    .x;
+                let name = p.layout_no_wrap("01 编码".into(), t::bold(15.5), t::TEXT);
                 let tx = brand_rect.left() + 34.0;
-                crate::widgets::draw_text_centered_y(&p, tx, cy, "01 编码", name_font, t::TEXT);
-                let code_font = Txt::Badge.font();
-                let code_w = p
-                    .layout_no_wrap("Code".into(), code_font.clone(), Color32::WHITE)
-                    .size()
-                    .x;
-                let bw = code_w + 10.0;
+                let ty = cy - name.size().y * 0.5;
+                p.galley(Pos2::new(tx, ty), name.clone(), t::TEXT);
+                // Code 徽标(整体下移 1px,与文字视觉对齐)
+                let bg = p.layout_no_wrap("Code".into(), Txt::Badge.font(), Color32::WHITE);
+                let bw = bg.size().x + 10.0;
                 let bh = 16.0;
-                let bx = tx + name_w + 8.0;
-                let brect =
-                    egui::Rect::from_center_size(Pos2::new(bx + bw * 0.5, cy), Vec2::new(bw, bh));
+                let bx = tx + name.size().x + 8.0;
+                let brect = egui::Rect::from_min_size(
+                    Pos2::new(bx, cy - bh * 0.5 + 1.0),
+                    Vec2::new(bw, bh),
+                );
                 p.add(Shape::rect_filled(
                     brect,
                     Rounding::same(3.5),
                     Color32::from_rgb(0x0F, 0x17, 0x2A),
                 ));
-                crate::widgets::draw_text_centered_y(
-                    &p,
-                    bx + 5.0,
-                    cy,
-                    "Code",
-                    code_font,
+                p.galley(
+                    Pos2::new(bx + 5.0, cy - bg.size().y * 0.5 + 1.0),
+                    bg,
                     Color32::WHITE,
                 );
             }
@@ -836,46 +827,31 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 if model.settings.account.is_null() && model.settings.syncing {
                     "正在同步账户…"
                 } else {
-                    "已连接前置网关"
+                    "已连接言灵中转"
                 }
             } else {
                 // 不论是否装了插件通道，都明确引导去登录言灵中转
-                "请登录前置网关"
+                "请登录言灵中转账户"
             };
             let clip = egui::Rect::from_min_max(
                 Pos2::new(rect.left() + 40.0, rect.top()),
                 Pos2::new(rect.right() - 34.0, rect.bottom()),
             );
             let pt = ui.painter_at(clip);
-            // 两行各自按真实墨迹中线居中（不再用 galley 顶边拼行盒），
-            // 块中心仍落在头像/齿轮共用的 `cy` 上，中英文混排行高一致。
-            let name_font = Txt::Section.font();
-            let sub_font = Txt::Caption.font();
-            let name_h = pt
-                .layout_no_wrap(name.clone(), name_font.clone(), t::TEXT)
-                .size()
-                .y;
-            let sub_h = pt
-                .layout_no_wrap(sub.to_string(), sub_font.clone(), t::FAINT)
-                .size()
-                .y;
+            // 按实际字形高度居中两行文字，避免固定偏移在不同字号/缩放下偏低
+            let name_gal = pt.layout_no_wrap(name, Txt::Section.font(), t::TEXT);
+            let sub_gal = pt.layout_no_wrap(sub.to_string(), Txt::Caption.font(), t::FAINT);
             let gap = 3.0;
-            let name_cy = cy - (sub_h + gap) * 0.5;
-            let sub_cy = name_cy + (name_h + gap) * 0.5;
-            crate::widgets::draw_text_centered_y(
-                &pt,
-                rect.left() + 40.0,
-                name_cy,
-                &name,
-                name_font,
+            let total = name_gal.size().y + gap + sub_gal.size().y;
+            let top = cy - total * 0.5;
+            pt.galley(
+                Pos2::new(rect.left() + 40.0, top),
+                name_gal.clone(),
                 t::TEXT,
             );
-            crate::widgets::draw_text_centered_y(
-                &pt,
-                rect.left() + 40.0,
-                sub_cy,
-                sub,
-                sub_font,
+            pt.galley(
+                Pos2::new(rect.left() + 40.0, top + name_gal.size().y + gap),
+                sub_gal,
                 t::FAINT,
             );
             icons::gear(

@@ -186,6 +186,36 @@ pub fn remove_project_dir(name: &str) {
     let _ = write(&cfg);
 }
 
+/// FreeAIControl 插件面板里的「本地备注」：只存在本机 config.json，
+/// 不写进插件清单、不随发布包分发（每个用户自己的配置说明）。
+///
+/// 纯 JSON 变换与磁盘读写分开：单测直接验证映射逻辑，不碰进程级环境变量。
+pub fn fai_note_of(cfg: &Value) -> String {
+    cfg["fai_note"]
+        .as_str()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+pub fn apply_fai_note(cfg: &mut Value, note: &str) {
+    let note = note.trim();
+    if let Some(obj) = cfg.as_object_mut() {
+        if note.is_empty() {
+            obj.remove("fai_note");
+        } else {
+            obj.insert("fai_note".into(), json!(note));
+        }
+    }
+}
+pub fn fai_note() -> String {
+    fai_note_of(&read())
+}
+/// 保存 FreeAIControl 本地备注；空串表示清除该键，不留下空字段。
+pub fn set_fai_note(note: &str) -> Result<(), String> {
+    let mut cfg = read();
+    apply_fai_note(&mut cfg, note);
+    write(&cfg)
+}
+
 pub fn read() -> Value {
     std::fs::read(data_dir().join("config.json"))
         .ok()
@@ -226,4 +256,29 @@ pub fn private_write_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), S
     f.write_all(bytes).map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
     std::fs::rename(tmp, path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod fai_note_tests {
+    use super::*;
+
+    #[test]
+    fn fai_note_roundtrip_and_clear() {
+        let mut cfg = json!({ "prompt_mode": 1, "fai_note": "  旧备注  " });
+        assert_eq!(fai_note_of(&cfg), "旧备注", "读取时去掉首尾空白");
+        apply_fai_note(&mut cfg, "  启动后先登录 Capy 账户  ");
+        assert_eq!(fai_note_of(&cfg), "启动后先登录 Capy 账户");
+        assert_eq!(cfg["fai_note"], "启动后先登录 Capy 账户");
+        assert_eq!(cfg["prompt_mode"], 1, "其它配置项应保持不变");
+        apply_fai_note(&mut cfg, "   ");
+        assert_eq!(fai_note_of(&cfg), "", "空串应清除备注");
+        assert!(cfg.get("fai_note").is_none(), "清除后不应留下空字段");
+        assert_eq!(cfg["prompt_mode"], 1);
+    }
+
+    #[test]
+    fn fai_note_defaults_to_empty_for_missing_or_non_string() {
+        assert_eq!(fai_note_of(&json!({})), "");
+        assert_eq!(fai_note_of(&json!({ "fai_note": 42 })), "");
+    }
 }

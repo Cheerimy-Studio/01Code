@@ -73,10 +73,6 @@ pub const SELECTION_BG: Color32 = Color32::from_rgb(0x2B, 0x6A, 0xEE);
 /// 输入框文本选中：同色系的经典蓝高亮
 pub const TEXT_SELECTION_BG: Color32 = Color32::from_rgb(0x2B, 0x6A, 0xEE);
 
-/// 官方网关在界面上的统一名称与副标题（全站文案只从这两处取）
-pub const GATEWAY_NAME: &str = "多模型反代聚合前置网关";
-pub const GATEWAY_TAGLINE: &str = "为 01Code 设计";
-
 /// 对话正文字体（宋体/衬线，适合长文阅读）
 pub fn serif(size: f32) -> eframe::egui::FontId {
     eframe::egui::FontId::new(size, eframe::egui::FontFamily::Name("o1serif".into()))

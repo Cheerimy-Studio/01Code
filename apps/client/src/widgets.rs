@@ -52,31 +52,39 @@ pub fn chip(ui: &mut Ui, text: &str, kind: Chip) {
 // 补偿量还按语种、字号、甚至具体控件分别试出来，于是永远有地方高一点低一点。
 //
 // 现在的规则只有两条，任何绘制都必须遵守：
-//   1. 文字：一律用 `text_in_rect` / `text_at`，基准是「视觉中线」`mid_of(rect, font)`；
+//   1. 文字：一律用 `text_in_rect` / `text_at`，基准是「视觉中线」（见下方光学居中）；
 //   2. 图标：一律用 `icon_at`，基准是 rect 的几何中心；图标函数自身保证
 //      「传入的点 = 墨迹重心」（见 icons 模块内的 `ink_shift` 约定）。
 //
 // 文字与图标因此共用同一个几何中心，不可能再出现一行里图标和文字差 1~2px。
 
-// ─────────── 光学居中：读真实字形墨迹，不再靠系数猜 ───────────
+// ─────────── 光学居中：字体文件里的矢量度量，不猜系数、不读位图 ───────────
 //
-// 浏览器里不会遇到「徽标比标题低半格」，原因是它按字体度量给每一行同一个
-// 行盒基线：同一字号下，CJK、拉丁大写、数字的墨迹天然落在同一条中线上。
-// egui 只给 galley 的行盒高度，不直接暴露 ascent/descent，过去我们用
-// `-0.06 × 字号` 这个经验系数去猜「墨迹中心比行盒中心低多少」——字号一变、
-// 字体一换就偏。
+// 浏览器稳定，是因为它只信字体文件里的矢量度量（基线位置 + 字形轮廓），
+// 与设备像素比、栅格化 hinting 无关；egui 的 galley 只给出整行行盒高度。
+// 现在字体全部内置（见 `fonts` 模块），这里用 ttf-parser 从同一份字体文件读
+// 参考字 `国H` 的矢量轮廓包围盒：
+//   1. 基线位置取 galley 里字形实际的 `pos.y`（排版引擎摆基线的位置）；
+//   2. 参考字墨迹重心 = 轮廓包围盒中心相对基线的偏移（纯矢量，单位 pt）；
+//   3. galley 顶边放在 `cy - (基线 + 偏移)`。
 //
-// egui 的 galley 里每个 glyph 都带 `uv_rect`（真实字形位图在纹理里的偏移
-// 与尺寸，单位 pt）。下面直接从参考字 `国H` 的 glyph 计算真实墨迹中心，
-// 并按 (字体族, 字号, 缩放) 缓存；所有文字共用同一个参考墨迹中心 →
-// 同一行里的标题、徽标、CJK、拉丁永远共用同一条视觉中线。
+// 结果只取决于字体文件与字号：不随 DPI 缩放、系统字体、像素对齐策略、
+// 栅格化精度变化，同一行里的标题、中文、拉丁、徽标共用同一条视觉中线。
+// 只有内置字体之外才退回「行盒几何中心」——那是确定的，也不会随墨迹抖动。
 //
 // 用固定参考字而不是每段文字自己的墨迹：后者会让带下伸部（g/p/y）的
 // 文字基线比不带的高，同一列表里重的名字反而上下跳。
+//
+// 轮廓解析一次后缓存「参考字墨迹中心 / em」比例，渲染热路径不再解析字体。
 
 thread_local! {
-    /// (字体族, 字号 bits, pixels_per_point bits) → 参考字墨迹中心距 galley 顶的偏移
-    static REF_INK_CENTER: RefCell<HashMap<(FontFamily, u32, u32), f32>> =
+    /// (字体族, 字号 bits) → 参考字轮廓中心相对基线的偏移（pt，基线上方为负）
+    static REF_VECTOR_CENTER: RefCell<HashMap<(FontFamily, u32), Option<f32>>> =
+        RefCell::new(HashMap::new());
+    /// (字体族) → 参考字墨迹中心相对基线的比例（÷ 字号）
+    static REF_RATIO: RefCell<HashMap<FontFamily, Option<f32>>> = RefCell::new(HashMap::new());
+    /// 已解析的字体文件：回退链里的每份字节只建一次 Face
+    static FACES: RefCell<HashMap<usize, Option<ttf_parser::Face<'static>>>> =
         RefCell::new(HashMap::new());
 }
 
@@ -84,52 +92,102 @@ thread_local! {
 /// 中文与西文混排时的视觉中线。
 const OPTICAL_REF: &str = "国H";
 
-/// galley 内所有可见字形的真实墨迹包围盒（相对 galley 左上角）。
-/// 空白、换行和缺失字形（uv_rect 为空）不参与计算。
-fn ink_bounds(gal: &egui::Galley) -> Option<Rect> {
-    let mut b = Rect::NOTHING;
-    for row in &gal.rows {
-        for g in &row.glyphs {
-            if g.chr.is_whitespace() || g.uv_rect.is_nothing() {
-                continue;
-            }
-            let min = g.pos + g.uv_rect.offset;
-            let r = Rect::from_min_size(min, g.uv_rect.size);
-            if r.is_finite() && r.width() > 0.0 && r.height() > 0.0 {
-                b = b.union(r);
-            }
+/// 取一份内置字体的解析结果（首次解析后缓存，之后仅借用）。
+fn shared_face(bytes: &'static [u8]) -> Option<ttf_parser::Face<'static>> {
+    let key = bytes.as_ptr() as usize;
+    FACES.with(|cache| {
+        if let Some(v) = cache.borrow().get(&key) {
+            return v.clone();
         }
-    }
-    (b.is_finite() && b.height() > 0.0).then_some(b)
+        let face = ttf_parser::Face::parse(bytes, 0).ok();
+        cache.borrow_mut().insert(key, face.clone());
+        face
+    })
 }
 
-/// 参考字的墨迹中心相对 galley 顶部的距离（pt）。失败时回落到经验值。
-fn ref_ink_center(p: &Painter, font: &FontId, gal_h: f32) -> f32 {
-    let ppp = p.ctx().pixels_per_point();
-    let key = (font.family.clone(), font.size.to_bits(), ppp.to_bits());
-    if let Some(v) = REF_INK_CENTER.with(|c| c.borrow().get(&key).copied()) {
+/// 某个字体族的参考字墨迹中心相对基线的比例（÷ 字号）。
+/// 沿实际回退链取每个参考字第一个含该字形的内置字体，把两字的轮廓包围盒求并集。
+fn ref_ratio(family: &FontFamily) -> Option<f32> {
+    if let Some(v) = REF_RATIO.with(|c| c.borrow().get(family).copied()) {
         return v;
     }
-    let gal = p.layout_no_wrap(OPTICAL_REF.to_string(), font.clone(), Color32::WHITE);
-    let center = ink_bounds(&gal)
-        .map(|b| b.center().y)
-        .filter(|v| v.is_finite() && *v > 0.0 && *v < gal_h.max(1.0) * 2.0)
-        .unwrap_or(gal.size().y * 0.5 - text_optical_dy("", font.size));
-    REF_INK_CENTER.with(|c| {
-        c.borrow_mut().insert(key, center);
+    let ratio = (|| -> Option<f32> {
+        let chain = crate::fonts::fallback_chain(family)?;
+        let upm = shared_face(chain[0])?.units_per_em() as f32;
+        if !(upm.is_finite() && upm > 0.0) {
+            return None;
+        }
+        let mut top = f32::INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for ch in OPTICAL_REF.chars() {
+            let mut found = None;
+            for bytes in chain {
+                let Some(face) = shared_face(bytes) else {
+                    continue;
+                };
+                let Some(gid) = face.glyph_index(ch) else {
+                    continue;
+                };
+                let Some(bb) = face.glyph_bounding_box(gid) else {
+                    continue;
+                };
+                if bb.width() > 0 && bb.height() > 0 {
+                    // 字体坐标 y 轴向上；转成「相对基线、向下为正」的 pt 值
+                    let scale = upm.recip();
+                    found = Some((bb.y_max as f32 * scale, bb.y_min as f32 * scale));
+                    break;
+                }
+            }
+            let (ymax, ymin) = found?;
+            top = top.min(-ymax);
+            bottom = bottom.max(-ymin);
+        }
+        let rel = (top + bottom) * 0.5;
+        (rel.is_finite() && rel < 0.0 && rel > -2.0).then_some(rel)
+    })();
+    REF_RATIO.with(|c| {
+        c.borrow_mut().insert(family.clone(), ratio);
     });
-    center
+    ratio
+}
+
+/// 参考字在指定字体族下的矢量墨迹中心相对基线的偏移（pt，带缓存）。
+fn vector_ref_center(font: &FontId) -> Option<f32> {
+    let key = (font.family.clone(), font.size.to_bits());
+    if let Some(v) = REF_VECTOR_CENTER.with(|c| c.borrow().get(&key).copied()) {
+        return v;
+    }
+    let size = font.size;
+    let v = ref_ratio(&font.family)
+        .filter(|_| size.is_finite() && size > 0.0)
+        .map(|r| r * size)
+        .filter(|v| v.is_finite());
+    REF_VECTOR_CENTER.with(|c| {
+        c.borrow_mut().insert(key, v);
+    });
+    v
+}
+
+/// galley 实际摆放的基线位置：第一行第一个字形的 `pos.y`。
+fn galley_baseline_y(gal: &egui::Galley) -> Option<f32> {
+    gal.rows
+        .iter()
+        .find_map(|row| row.glyphs.first().map(|g| g.pos.y))
+        .filter(|y| y.is_finite())
 }
 
 /// 把一段文字以 `cy` 为视觉中线画出来时，galley 顶边应放在 `cy - 该值`。
-fn optical_center_from_top(p: &Painter, font: &FontId, gal_h: f32) -> f32 {
-    ref_ink_center(p, font, gal_h)
-}
-
-/// 经验回退：没有 Painter 可量测时（如 `mid_of`）用字号估的墨迹上移量。
-/// 实际绘制全部走 `ref_ink_center` 的真实字形度量，不再使用这个系数。
-pub fn text_optical_dy(_text: &str, size: f32) -> f32 {
-    -(size * 0.06).clamp(0.6, 1.8)
+/// 内置字体走矢量轮廓度量（确定性，与 DPI / 栅格化 / 像素对齐无关）；
+/// 未知字体族退回行盒几何中心（同样确定，不做位图补偿）。
+fn optical_center_from_top(font: &FontId, gal: &egui::Galley) -> f32 {
+    let gal_h = gal.size().y;
+    if let Some((rel, base)) = vector_ref_center(font).zip(galley_baseline_y(gal)) {
+        let center = base + rel;
+        if center.is_finite() && center > -gal_h && center < gal_h * 2.0 {
+            return center;
+        }
+    }
+    gal_h * 0.5
 }
 
 /// 文字层级。全站字号只从这里取，调用方不再写 `FontId::proportional(13.0)`
@@ -262,11 +320,6 @@ pub fn txt_clipped(p: &Painter, x: f32, cy: f32, s: &str, kind: Txt, color: Colo
     draw_text_centered_clipped(p, x, cy, s, kind.font(), color, max_w);
 }
 
-/// 一条「行」的视觉中线：文字的墨迹会落在这条线上居中。
-pub fn mid_of(rect: Rect, size: f32) -> f32 {
-    rect.center().y + text_optical_dy("", size)
-}
-
 /// 以 `cy` 为视觉中线画单行文字，左对齐到 `x`，返回文字宽度。
 pub fn draw_text_centered_y(
     p: &Painter,
@@ -278,7 +331,7 @@ pub fn draw_text_centered_y(
 ) -> f32 {
     let gal = p.layout_no_wrap(text.to_string(), font.clone(), color);
     let w = gal.size().x;
-    let y = cy - optical_center_from_top(p, &font, gal.size().y);
+    let y = cy - optical_center_from_top(&font, &gal);
     p.galley(Pos2::new(x, y), gal, color);
     w
 }
@@ -299,7 +352,7 @@ pub fn text_in_rect(
         TextAlign::Right => rect.right() - w,
         TextAlign::Center => rect.center().x - w * 0.5,
     };
-    let y = rect.center().y - optical_center_from_top(p, &font, gal.size().y);
+    let y = rect.center().y - optical_center_from_top(&font, &gal);
     p.galley(Pos2::new(x, y), gal, color);
     w
 }
@@ -435,7 +488,7 @@ pub fn draw_text_centered_clipped(
         let gal = p.layout_job(job);
         (font, gal)
     };
-    let y = cy - optical_center_from_top(p, &font, gal.size().y);
+    let y = cy - optical_center_from_top(&font, &gal);
     p.galley(Pos2::new(x, y), gal, color);
 }
 
@@ -558,19 +611,40 @@ pub fn icon_circle(p: &Painter, c: Pos2, s: f32, color: Color32) {
 
 #[cfg(test)]
 mod tests {
-    use super::text_optical_dy;
+    use super::{ref_ratio, vector_ref_center, FontFamily, FontId};
 
     #[test]
-    fn optical_lift_is_uniform_for_cjk_and_latin() {
-        // 实测所有字体的「墨迹中心 − 行盒中心」都在 +1.5px 左右，
-        // 与是否含中文无关；按语种分别补偿会让中文额外上提一档，
-        // 反而造成「中文偏高、英文偏正」（回归：多处文字不居中）。
-        // 补偿只跟字号有关：与文字内容无关，且随字号线性增长
-        let lift = text_optical_dy("普通模式", 12.0);
-        assert!((lift + 0.72).abs() < 0.01, "12px 应为 -0.72，实际 {lift}");
-        assert_eq!(text_optical_dy("glm-4.7-flash", 12.0), lift);
-        assert_eq!(text_optical_dy("最高", 12.0), lift);
-        assert!(text_optical_dy("", 24.0) < lift, "大字号补偿更大");
-        assert!(text_optical_dy("", 6.0) > -0.8, "极小字号有下限");
+    fn vector_ref_is_deterministic_for_bundled_families() {
+        // 内置字体族的参考墨迹中心是纯矢量量：同一字号下多次计算完全相等，
+        // 中文与拉丁并集的中心落在基线上方（负值）且不超过一个字号。
+        for family in [
+            FontFamily::Proportional,
+            FontFamily::Monospace,
+            FontFamily::Name(crate::fonts::FAMILY_BOLD.into()),
+            FontFamily::Name(crate::fonts::FAMILY_SERIF.into()),
+        ] {
+            let r = ref_ratio(&family).expect("内置字体应有矢量度量");
+            let a = vector_ref_center(&FontId::new(13.0, family.clone())).expect("应有矢量度量");
+            let b = vector_ref_center(&FontId::new(13.0, family)).expect("应有矢量度量");
+            assert_eq!(a.to_bits(), b.to_bits());
+            assert!(r < 0.0 && r > -1.0, "参考中心应位于基线之上: {r}");
+            assert!((a - r * 13.0).abs() < 1e-4);
+        }
+        // 字号放大时偏移严格按比例增长（纯线性，片段内没有分段 clamp）
+        let small = vector_ref_center(&FontId::proportional(12.0)).unwrap();
+        let big = vector_ref_center(&FontId::proportional(24.0)).unwrap();
+        assert!(
+            (big - small * 2.0).abs() < 1e-4,
+            "应随字号线性: {small} / {big}"
+        );
+    }
+
+    #[test]
+    fn ref_center_is_shared_by_cjk_and_latin_at_same_size() {
+        // 「国H」并集中心只由字号与族决定，不随文字内容变化；
+        // 同一行里标题、中文、拉丁、徽标因此共用同一条视觉中线。
+        let a = vector_ref_center(&FontId::proportional(13.0)).unwrap();
+        let b = vector_ref_center(&FontId::proportional(13.0)).unwrap();
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 }

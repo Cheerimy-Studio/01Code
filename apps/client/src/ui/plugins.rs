@@ -48,6 +48,10 @@ pub struct PluginsState {
     /// ClashCore 面板：正在拉取/解析订阅
     pub clash_parsing: bool,
     clash_rx: Option<Receiver<Result<String, String>>>,
+    /// FreeAIControl 面板：随包发布的说明备注草稿（只保存在本机配置，不随包分发）
+    pub fai_note: String,
+    /// 进入 FreeAIControl 面板时从配置读入的备注，用来判断是否有改动
+    fai_note_saved: String,
 }
 
 impl PluginsState {
@@ -70,6 +74,8 @@ impl PluginsState {
             clash_route: String::new(),
             clash_parsing: false,
             clash_rx: None,
+            fai_note: String::new(),
+            fai_note_saved: String::new(),
         };
         s.refresh();
         s
@@ -107,6 +113,12 @@ impl PluginsState {
             self.clash_sub = crate::clash::subscription();
             self.clash_endpoint = crate::clash::endpoint();
             self.clash_route = crate::clash::route();
+        }
+        // FreeAIControl 备注同理：只在进入面板时读一次，面板里不再用旧值回填，
+        // 否则用户清空想重输时会被配置里的旧备注顶回来。
+        if id == "fai" {
+            self.fai_note = crate::config::fai_note();
+            self.fai_note_saved = self.fai_note.clone();
         }
     }
 
@@ -1477,6 +1489,78 @@ fn fai_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
         section_title(ui, "挂载的工作目录", "");
         path_box(ui, &ws.display().to_string());
     });
+
+    // 本地备注：随包发布的 FreeAIControl 使用说明由使用者自己记在本机，
+    // 只保存在 config.json，不进插件清单、不进发布包。
+    ui.add_space(10.0);
+    let mut save_note = false;
+    card(ui, |ui| {
+        section_title(ui, "本地备注", "只保存在本机配置，不会随发布包分发");
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::hover());
+        let focused = ui.memory(|m| m.has_focus(egui::Id::new("fai-note")));
+        widgets::filled_stroke_rect(
+            ui.painter(),
+            rect,
+            8.0,
+            t::WHITE,
+            if focused { 1.2 } else { 1.0 },
+            if focused { t::ACCENT } else { t::BORDER },
+        );
+        let mut child = ui.child_ui(
+            rect.shrink2(Vec2::new(10.0, 6.0)),
+            Layout::top_down(Align::Min),
+        );
+        let edit = egui::TextEdit::multiline(&mut s.fai_note)
+            .id(egui::Id::new("fai-note"))
+            .desired_rows(2)
+            .desired_width(child.available_width())
+            .frame(false)
+            .font(Txt::Label.font())
+            .text_color(t::TEXT)
+            .hint_text("随手记：启动方式、常用配置、连接问题…");
+        child.add(edit);
+        // 按钮放到输入框下方而不是同一行：多行 TextEdit 会把 child 的剩余高度占满，
+        // 同行排按钮会被顶到卡片外面。
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let dirty = s.fai_note.trim() != s.fai_note_saved.trim();
+            if button(
+                ui,
+                "保存备注",
+                84.0,
+                28.0,
+                if dirty {
+                    Tone::Primary
+                } else {
+                    Tone::Secondary
+                },
+            )
+            .clicked()
+            {
+                save_note = true;
+            }
+            if !s.fai_note.trim().is_empty()
+                && button(ui, "清空", 56.0, 28.0, Tone::Ghost).clicked()
+            {
+                s.fai_note.clear();
+                save_note = true;
+            }
+        });
+    });
+    if save_note {
+        match crate::config::set_fai_note(&s.fai_note) {
+            Ok(()) => {
+                s.fai_note_saved = s.fai_note.trim().to_owned();
+                s.note_ok(if s.fai_note_saved.is_empty() {
+                    "已清空 FreeAIControl 备注"
+                } else {
+                    "已保存 FreeAIControl 备注"
+                });
+            }
+            Err(e) => s.note_err(e),
+        }
+    }
 }
 
 /// Capy 通道面板：登录链接 + 多账户；出口与前置分别由 ClashCore、FreeAIControl 管。

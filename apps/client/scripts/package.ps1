@@ -65,6 +65,14 @@ foreach ($doc in @("../../README.md", "../../LICENSE")) {
     if (Test-Path $doc) { Copy-Item $doc $pkg }
 }
 
+# 内置字体（Noto Sans/Serif SC、JetBrains Mono）的 SIL OFL 许可证随包分发
+$fontLic = Join-Path $pkg "licenses"
+New-Item -ItemType Directory -Path $fontLic -Force | Out-Null
+foreach ($f in @("OFL-NotoCJK.txt", "OFL-JetBrainsMono.txt")) {
+    $src = Join-Path "assets/fonts" $f
+    if (Test-Path $src) { Copy-Item $src $fontLic }
+}
+
 # Let the binary seed plugins/ and skills/ next to itself, then drop the
 # runtime folder it just created (it must not travel with the package).
 # The exe is a Windows GUI subsystem binary: the call operator returns before
