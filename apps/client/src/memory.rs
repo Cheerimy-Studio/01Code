@@ -233,11 +233,20 @@ mod tests {
     use super::*;
 
     fn temp_ws(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("01code-memory-test-{name}"));
+        // 名字带进程号 + 纳秒时间戳：CI 上多次运行/并行 job 不会共用同一个
+        // workspace_key，避免上一次残留的 MEMORY.md 让 replace 的唯一性断言失败。
+        let uniq = format!(
+            "{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            name
+        );
+        let dir = std::env::temp_dir().join(format!("01code-memory-test-{uniq}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // 记忆目录跨测试进程保留，先清掉同名工作区的旧记忆，保证断言稳定
-        let _ = std::fs::remove_file(path(&dir));
         dir
     }
 
