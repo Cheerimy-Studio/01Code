@@ -10,8 +10,7 @@ use crate::{
     widgets::{self},
 };
 use eframe::egui::{
-    self, Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke,
-    Vec2,
+    self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -542,7 +541,7 @@ fn tab(ui: &mut egui::Ui, s: &mut SkillsState, idx: u8, label: &str) -> bool {
 
 fn icon_btn(
     ui: &mut egui::Ui,
-    icon: fn(&Painter, Pos2, f32, Color32),
+    icon: crate::icons::Icon,
     active: bool,
     tip: &str,
 ) -> egui::Response {
@@ -562,7 +561,7 @@ fn icon_btn(
     } else {
         t::TEXT2
     };
-    icon(&p, rect.center(), 15.0, color);
+    crate::icons::paint_icon(&p, icon, rect.center(), 15.0, color);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -828,7 +827,7 @@ fn header(
     );
     bar.spacing_mut().item_spacing.x = 6.0;
 
-    if icon_btn(&mut bar, icons::arrow_left, false, "返回").clicked() {
+    if icon_btn(&mut bar, icons::Icon::ArrowLeft, false, "返回").clicked() {
         if s.show_create {
             s.cancel_form();
         } else if plugin_detail {
@@ -876,15 +875,15 @@ fn header(
             ui.spacing_mut().item_spacing.x = 2.0;
             if s.tab == 1 {
                 // 插件是清单 + 凭据，没有"新建"入口，只保留目录与重扫
-                if icon_btn(ui, icons::refresh, false, "重新扫描插件").clicked() {
+                if icon_btn(ui, icons::Icon::Refresh, false, "重新扫描插件").clicked() {
                     s.rescan_plugins = true;
                 }
-                if icon_btn(ui, icons::folder, false, "打开插件目录").clicked() {
+                if icon_btn(ui, icons::Icon::Folder, false, "打开插件目录").clicked() {
                     crate::plugins::open_dir();
                 }
                 return;
             }
-            let plus = icon_btn(ui, icons::plus, false, "添加技能");
+            let plus = icon_btn(ui, icons::Icon::Plus, false, "添加技能");
             let anchor_rect = plus.rect;
             if plus.clicked() {
                 if ui.memory(|m| m.is_popup_open(menu_id)) {
@@ -893,14 +892,14 @@ fn header(
                     ui.memory_mut(|m| m.open_popup(menu_id));
                 }
             }
-            if icon_btn(ui, icons::gear, s.manage, "管理技能").clicked() {
+            if icon_btn(ui, icons::Icon::Gear, s.manage, "管理技能").clicked() {
                 s.manage = !s.manage;
                 s.confirm_remove = None;
             }
-            if icon_btn(ui, icons::folder, false, "打开技能目录").clicked() {
+            if icon_btn(ui, icons::Icon::Folder, false, "打开技能目录").clicked() {
                 skills::open_dir();
             }
-            if icon_btn(ui, icons::refresh, false, "重新扫描").clicked() {
+            if icon_btn(ui, icons::Icon::Refresh, false, "重新扫描").clicked() {
                 s.refresh();
                 s.note_ok("已重新扫描技能目录");
             }
@@ -1019,10 +1018,10 @@ fn toast(ui: &mut egui::Ui, s: &mut SkillsState) {
     } else {
         (t::GRN_CHIP_BG, t::GRN_CHIP_BR, t::GRN_CHIP_TX)
     };
-    let icon: fn(&Painter, Pos2, f32, Color32) = if s.status_bad {
-        icons::warning
+    let icon: crate::icons::Icon = if s.status_bad {
+        icons::Icon::Warning
     } else {
-        icons::check
+        icons::Icon::Check
     };
     // 提示条按内容自适应宽度（不再铺满整行），文字、勾选与关闭统一落在同一条中线上。
     // 逐像素看，底部铺满的圆角框 + 左对齐文字容易显得文字偏高，所以全部改为按中线绘制。
@@ -1045,8 +1044,9 @@ fn toast(ui: &mut egui::Ui, s: &mut SkillsState) {
     p.add(Shape::rect_filled(rect, Rounding::same(9.0), bg));
     crate::widgets::stroke_rect(&p, rect, 9.0, br);
     let cy = rect.center().y;
-    icon(
+    crate::icons::paint_icon(
         &p,
+        icon,
         Pos2::new(rect.left() + PAD_L + ICON * 0.5, cy),
         12.0,
         tx,

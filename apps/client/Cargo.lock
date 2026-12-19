@@ -891,12 +891,13 @@ dependencies = [
 
 [[package]]
 name = "coding01"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
  "eframe",
+ "flate2",
  "hmac",
  "image 0.25.10",
  "keyring",

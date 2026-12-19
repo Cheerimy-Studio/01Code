@@ -504,12 +504,10 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     if busy {
                         let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, row_h), Sense::hover());
-                        // 中文墨迹比行盒中心高约 1.2px（同 widgets 的光学补偿），
-                        // 转圈按几何中心画，这里把圆心同步上移，两者才真正共线。
-                        let arc = egui::Rect::from_center_size(
-                            r.center() - Vec2::new(0.0, 1.2),
-                            Vec2::new(14.0, 13.0),
-                        );
+                        // 转圈与旁边文字共用同一条视觉中线：文字走矢量轮廓中线，
+                        // 图形走几何中心（widgets 的约定），这里直接用 r.center()，
+                        // 不再手工上移 1.2px 的经验值。
+                        let arc = egui::Rect::from_center_size(r.center(), Vec2::new(14.0, 13.0));
                         let mut child = ui.child_ui(
                             arc,
                             egui::Layout::centered_and_justified(egui::Direction::TopDown),

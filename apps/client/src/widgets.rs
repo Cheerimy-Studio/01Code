@@ -113,7 +113,7 @@ fn ref_ratio(family: &FontFamily) -> Option<f32> {
     }
     let ratio = (|| -> Option<f32> {
         let chain = crate::fonts::fallback_chain(family)?;
-        let upm = shared_face(chain[0])?.units_per_em() as f32;
+        let upm = shared_face(crate::fonts::bytes_of(chain[0])?)?.units_per_em() as f32;
         if !(upm.is_finite() && upm > 0.0) {
             return None;
         }
@@ -121,7 +121,10 @@ fn ref_ratio(family: &FontFamily) -> Option<f32> {
         let mut bottom = f32::NEG_INFINITY;
         for ch in OPTICAL_REF.chars() {
             let mut found = None;
-            for bytes in chain {
+            for pf in chain {
+                let Some(bytes) = crate::fonts::bytes_of(pf) else {
+                    continue;
+                };
                 let Some(face) = shared_face(bytes) else {
                     continue;
                 };
@@ -366,14 +369,8 @@ pub enum TextAlign {
 
 /// 矢量图标在 rect 内居中。图标函数自身保证「锚点 = 墨迹重心」，
 /// 所以这里直接用几何中心，不再叠加任何偏移。
-pub fn icon_in_rect(
-    p: &Painter,
-    rect: Rect,
-    icon: fn(&Painter, Pos2, f32, Color32),
-    size: f32,
-    color: Color32,
-) {
-    icon(p, rect.center(), size, color);
+pub fn icon_in_rect(p: &Painter, rect: Rect, icon: crate::icons::Icon, size: f32, color: Color32) {
+    crate::icons::paint_icon(p, icon, rect.center(), size, color);
 }
 
 /// 胶囊：背景 + 单行文字一体绘制。宽度由调用方给定或按文字自动算。

@@ -1,6 +1,6 @@
 [package]
 name = "coding01"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2021"
 description = "01 编码 — 轻量原生 AI 编码客户端(egui 原生绘制,内置 Agent 工具桥)"
 
@@ -18,6 +18,7 @@ open = "5"
 tungstenite = { version = "0.21.0", default-features = false, features = ["handshake"] }
 base64 = "0.22"
 ttf-parser = "0.25"
+flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core"] }
 sha2 = "0.10"

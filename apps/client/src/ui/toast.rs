@@ -17,7 +17,7 @@
 //! 旧的被顶上、第 4 条挤出时旧卡淡出而不是瞬间消失；所有绘制用 Area 的
 //! 父 painter，动画位移与投影不会被单卡裁剪吃掉。
 
-use crate::{icons, theme as t, widgets};
+use crate::{theme as t, widgets};
 use eframe::egui::{self, Align2, Color32, Id, Painter, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -43,7 +43,7 @@ struct Skin {
     title: Color32,   // 语义标题色
     body: Color32,    // 正文色
     icon_bg: Color32, // 图标徽标底色
-    icon: fn(&Painter, Pos2, f32, Color32),
+    icon: crate::icons::Icon,
 }
 
 impl Kind {
@@ -75,7 +75,7 @@ impl Kind {
                 title: t::ACCENT_INK,
                 body: t::TEXT2,
                 icon_bg: t::ACCENT_SOFT,
-                icon: icons::sparkle,
+                icon: crate::icons::Icon::Sparkle,
             },
             Kind::Info => Skin {
                 accent: t::SKY,
@@ -84,7 +84,7 @@ impl Kind {
                 title: t::SKY_BUBBLE_TX,
                 body: t::TEXT2,
                 icon_bg: Color32::from_rgb(0xE4, 0xEB, 0xFD),
-                icon: icons::clock,
+                icon: crate::icons::Icon::Clock,
             },
             Kind::Success => Skin {
                 accent: t::GRN,
@@ -93,7 +93,7 @@ impl Kind {
                 title: t::GRN_CHIP_TX,
                 body: t::TEXT2,
                 icon_bg: t::GRN_CHIP_BG,
-                icon: icons::check,
+                icon: crate::icons::Icon::Check,
             },
             Kind::Error => Skin {
                 accent: t::DEL_TX,
@@ -102,7 +102,7 @@ impl Kind {
                 title: t::DEL_TX,
                 body: t::TEXT2,
                 icon_bg: Color32::from_rgb(0xFB, 0xE1, 0xE1),
-                icon: icons::warning,
+                icon: crate::icons::Icon::Warning,
             },
         }
     }
@@ -326,7 +326,7 @@ fn paint_card(p: &Painter, rect: Rect, kind: Kind, text: &str, alpha: f32) {
     // 图标徽标：浅色圆底 + 语义图标。
     let ic = Pos2::new(rect.min.x + 34.0, rect.center().y);
     p.circle_filled(ic, 14.0, tint(s.icon_bg));
-    (s.icon)(p, ic, 15.0, tint(s.accent));
+    crate::icons::paint_icon(p, s.icon, ic, 15.0, tint(s.accent));
 
     // 文字区：标题（语义，粗）+ 正文（内容，常规），共用同一左边线。
     let tx = rect.min.x + 58.0;

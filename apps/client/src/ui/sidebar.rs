@@ -358,17 +358,9 @@ fn workspace_row(
     }
     // 右侧三个小按钮：重命名 / 改目录 / 删除，悬停才点亮
     for (i, (icon, id, tip)) in [
-        (
-            icons::pencil as fn(&egui::Painter, Pos2, f32, Color32),
-            "ws-rename",
-            "重命名工作区",
-        ),
-        (
-            icons::folder as fn(&egui::Painter, Pos2, f32, Color32),
-            "ws-dir",
-            "更改工作目录",
-        ),
-        (icons::trash, "ws-delete", "删除工作区"),
+        (icons::Icon::Pencil, "ws-rename", "重命名工作区"),
+        (icons::Icon::Folder, "ws-dir", "更改工作目录"),
+        (icons::Icon::Trash, "ws-delete", "删除工作区"),
     ]
     .into_iter()
     .enumerate()
@@ -389,7 +381,7 @@ fn workspace_row(
         } else {
             t::FAINT
         };
-        icon(&p, br.center(), 11.5, color);
+        crate::icons::paint_icon(&p, icon, br.center(), 11.5, color);
         let resp = resp.on_hover_text(tip);
         if resp.clicked() {
             acts.push(match id {
@@ -401,12 +393,7 @@ fn workspace_row(
     }
 }
 
-fn menu_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    icon: fn(&egui::Painter, Pos2, f32, Color32),
-    selected: bool,
-) -> bool {
+fn menu_row(ui: &mut egui::Ui, label: &str, icon: crate::icons::Icon, selected: bool) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
     if selected || resp.hovered() {
@@ -418,8 +405,9 @@ fn menu_row(
     }
     let p = ui.painter_at(rect);
     let cy = rect.center().y;
-    icon(
+    crate::icons::paint_icon(
         &p,
+        icon,
         Pos2::new(rect.left() + 12.0, cy),
         14.0,
         if selected { t::TEXT } else { t::MUTED },
@@ -436,13 +424,13 @@ fn menu_row(
 }
 
 /// 小图标按钮(工作区头部)：图标以按钮几何中心为锚点，不做垂直微调。
-fn icon_button(ui: &mut egui::Ui, icon: fn(&egui::Painter, Pos2, f32, Color32)) -> bool {
+fn icon_button(ui: &mut egui::Ui, icon: crate::icons::Icon) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
     if resp.hovered() {
         ui.painter()
             .add(Shape::rect_filled(rect, Rounding::same(6.0), t::HOVER));
     }
-    icon(&ui.painter_at(rect), rect.center(), 13.0, t::MUTED);
+    crate::icons::paint_icon(&ui.painter_at(rect), icon, rect.center(), 13.0, t::MUTED);
     resp.clicked()
 }
 
@@ -531,11 +519,16 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             }
             ui.add_space(8.0);
 
-            if menu_row(ui, "设置", icons::gear, false) {
+            if menu_row(ui, "设置", icons::Icon::Gear, false) {
                 model.settings.clear_status();
                 model.modal = Some(Modal::Settings);
             }
-            if menu_row(ui, "插件与技能", icons::grid4, model.page == Page::Skills) {
+            if menu_row(
+                ui,
+                "插件与技能",
+                icons::Icon::Grid4,
+                model.page == Page::Skills,
+            ) {
                 model.page = Page::Skills;
                 model.model_picker_open = false;
                 model.modal = None;
@@ -569,10 +562,10 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 ),
                 egui::Layout::right_to_left(egui::Align::Center),
             );
-            if icon_button(&mut child, icons::search) {
+            if icon_button(&mut child, icons::Icon::Search) {
                 model.show_search = !model.show_search;
             }
-            if icon_button(&mut child, icons::plus) {
+            if icon_button(&mut child, icons::Icon::Plus) {
                 model.workspace_editor = !model.workspace_editor;
                 model.workspace_input.clear();
                 model.workspace_dir_draft = None;
@@ -594,7 +587,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                         // 统一 26px 行高：输入框与按钮同高，文字才和按钮上下对齐
                         const ROW_H: f32 = 26.0;
                         ui.horizontal(|ui| {
-                            if icon_button(ui, icons::folder) {
+                            if icon_button(ui, icons::Icon::Folder) {
                                 pick = true;
                             }
                             // 输入框自带 2px 上边距，galley 贴顶会让文字比按钮高 2~4px。
