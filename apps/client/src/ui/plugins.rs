@@ -1766,7 +1766,6 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
             }
         });
     }
-
 }
 
 /// 状态胶囊：true 用绿色，false 用灰色（`off` 文案为空时只画绿色那个）。

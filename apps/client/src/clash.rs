@@ -458,10 +458,7 @@ pub fn dir() -> std::path::PathBuf {
 
 /// 在指定目录里找一个内核可执行文件，返回其路径。
 fn find_core_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    CORE_NAMES
-        .iter()
-        .map(|n| dir.join(n))
-        .find(|p| p.is_file())
+    CORE_NAMES.iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
 /// 找到的本机内核路径（先软件自带目录，再常见安装位置）。
@@ -496,7 +493,9 @@ pub fn core_installed() -> bool {
 /// 某个 `host:port` 端点此刻是否有人监听（用于探测本机已在跑的代理）。
 fn port_open(addr: &str) -> bool {
     let addr = addr.trim();
-    let addr = addr.trim_start_matches("http://").trim_start_matches("socks5://");
+    let addr = addr
+        .trim_start_matches("http://")
+        .trim_start_matches("socks5://");
     let Ok(socket_addr) = addr.parse::<std::net::SocketAddr>() else {
         return false;
     };

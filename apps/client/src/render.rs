@@ -40,7 +40,11 @@ pub fn backend() -> Backend {
             return b;
         }
     }
-    parse(crate::config::read()["render"]["backend"].as_str().unwrap_or(""))
+    parse(
+        crate::config::read()["render"]["backend"]
+            .as_str()
+            .unwrap_or(""),
+    )
 }
 
 /// 传给 `eframe::NativeOptions.renderer` 的值。
