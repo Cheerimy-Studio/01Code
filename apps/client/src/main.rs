@@ -16,6 +16,7 @@ mod memory;
 mod model;
 mod plugins;
 mod plugins_custom;
+mod render;
 mod settings;
 mod skills;
 mod theme;
@@ -861,15 +862,25 @@ fn map_or_read(path: &str) -> Option<&'static [u8]> {
 }
 
 /// 必须在创建窗口前开启 DPI 感知:否则 winit 在创建之后切换感知,
-/// 会导致「egui 画布逻辑尺寸 ≠ 实际窗口物理尺寸」(底部面板画出窗外)
+/// 会导致「egui 画布逻辑尺寸 ≠ 实际窗口物理尺寸」(底部面板画出窗外)。
+///
+/// Win11 / Win10 1607+ 用 Per-Monitor v2：混合缩放的多显示器下每块屏各自
+/// 缩放，文字不会被系统拉伸模糊；老系统回落到进程级 DPI 感知。
+/// 两者在单块 150% 屏上 pixels_per_point 一致，不会改变既有对齐。
 #[cfg(windows)]
 fn enable_dpi_awareness() {
     #[link(name = "user32")]
     extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
         fn SetProcessDPIAware() -> i32;
     }
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+    const PER_MONITOR_AWARE_V2: isize = -4;
     unsafe {
-        SetProcessDPIAware();
+        // 已经设置过感知模式时这个调用会失败，属正常情况，忽略即可。
+        if SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) == 0 {
+            SetProcessDPIAware();
+        }
     }
 }
 
@@ -979,6 +990,10 @@ fn main() -> eframe::Result<()> {
             .with_icon(logo::window_icon()),
         // 不恢复上次窗口位置，避免显示器/缩放变化后窗口落在屏幕外
         persist_window: false,
+        // 渲染后端：默认 wgpu（DX12 / WARP），无显卡云电脑也能启动；
+        // 有显卡时自动落到硬件适配器。C01_RENDERER=glow 可临时切回 OpenGL。
+        renderer: render::renderer(),
+        hardware_acceleration: render::hardware_acceleration(),
         ..Default::default()
     };
     eframe::run_native("01 编码", options, Box::new(|cc| Box::new(App::new(cc))))

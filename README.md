@@ -29,7 +29,7 @@ Lite AI Agent For 言灵中转.
   - **插件 Plugin**：`plugin.json` 声明的**模型通道**（`kind: provider`），真正发请求。与可执行文件同级的 `plugins/`、`skills/` 是唯一来源：首次启动把默认清单落成可编辑文件，之后可改可删，不再有“内置不可卸载”。模型以 `定义域/模型名` 命名并按前缀路由（Z-AI 的定义域是 `z-ai`）；API Key 存系统凭据管理器。默认清单：Z-AI、智谱 BigModel、Capy、**FreeAIControl**、**ClashCore**。
   - **FreeAIControl（独立卡片）**：`kind: fai`，Capy 通道的前置网关。01Code 维护并随包发布自己的版本（`fai/` 与可执行文件同级），面板负责起停、端口、本机密钥与工作目录挂载，不引导用户单独安装或升级；配置文件由面板渲染成 `fai/plugins/capy.yml`。
   - **Capy 通道**：账户就是登录态——打开 Capy 登录页，粘贴浏览器里的 `__client` Cookie 即授权设备，支持多账户。详情页只列账户，前置与出口分别归 FreeAIControl、ClashCore 管。
-  - **ClashCore（独立卡片）**：`kind: clash`，统一管 01Code 的出口：可选**全部出口**或**指定插件**走本机混合端口（默认 `127.0.0.1:7890`），未命中的请求直连；订阅支持 Clash/Mihomo YAML 与 Base64 分享链接（VMess / VLESS / SS / Trojan），面板可拉取解析并显示节点。它只做配置与分流，协议由本机内核或用户自备的代理端口实现。名字带 `-ads` 的广告模型需要美国出口，因此**启用广告模型时 ClashCore 是必需依赖**，只用普通模型可以保持关闭。
+  - **ClashCore（独立卡片）**：`kind: clash`，统一管 01Code 的出口：可选**全部出口**或**指定插件**走本机混合端口（默认 `127.0.0.1:7890`），未命中的请求直连；订阅支持 Clash/Mihomo YAML 与 Base64 分享链接（VMess / VLESS / SS / Trojan），面板可拉取解析并显示节点。它只做配置与分流，协议由本机内核或用户自备的代理端口实现。名字带 `-ads` 的广告模型需要美国出口，因此**启用广告模型时 ClashCore 是必需依赖**，只用普通模型可以保持关闭。配置已简化：面板顶部「一键检测并启用」会自动认出本机已装的 Clash / Clash Verge / Mihomo 内核和正在监听的代理端口（7890 / 7897 / 10809 / 2080 等），自动填好端点并开启全部出口；端口等高级项收进「手动设置端口」折叠区，普通模型无需碰这些。
   - 接口与字段说明见 [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md)。
 - **网页**：`web_fetch` 抓取 http/https 页面并提取可读文本；`browser` 通过 Chrome DevTools Protocol 操控本机 Chrome/Edge，支持打开、读取、点击、输入、按键、截图和脚本执行。浏览器默认无头，传 `headless: false` 可显示窗口；截图保存在 `workspace/browser-shots`。
 - **并行**：同一批只读工具（读取/列目录/搜索/网页抓取）会并行执行，结果仍按调用顺序回填。
@@ -45,6 +45,12 @@ Lite AI Agent For 言灵中转.
 - UI 历史与 Agent 上下文改为借用式、紧凑字节序列化，避免保存时把整份历史克隆成 `serde_json::Value`；读取改为流式解析。
 - 侧栏不再每帧克隆会话列表。
 - 本机 Windows release 实测：启动后私有内存约 **69 MB**；Working Set 会随字体页/会话在约 **60–115 MB** 波动；优化前约 **158 MB / 183 MB**。数值会随会话、图片、浏览器和模型列表变化。
+
+## 系统兼容与渲染
+
+- **Win11 / Win10**：启动时设置 Per-Monitor v2 DPI 感知，混合缩放的多显示器下窗口按各自缩放渲染，文字清晰不模糊；单显示器 150% 缩放下与旧版表现一致。
+- **无显卡云电脑 / 远程桌面**：默认渲染后端为 wgpu（Windows 走 DX12）。有显卡时自动用硬件适配器，无显卡时落到 Windows 自带的 WARP 软件光栅器，无需显卡驱动也能启动；旧版的 glow(OpenGL) 后端在只有 Microsoft Basic Render Driver 的机器上需要 GL 3.3、会启动失败。
+- 需要临时切回旧后端时设环境变量 `C01_RENDERER=glow`；也可在 `config.json` 写 `render.backend`（`glow` / `wgpu`，默认 `wgpu`）。一般无需配置。
 
 ## 网关广告与防伪
 

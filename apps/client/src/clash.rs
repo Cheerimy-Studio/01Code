@@ -19,6 +19,11 @@ use serde_json::{json, Value};
 /// 默认本机混合端口（Clash / Mihomo 的 mixed-port，HTTP 与 SOCKS5 同一个端口）。
 pub const DEFAULT_PROXY: &str = "127.0.0.1:7890";
 
+/// 常见本机混合端口。不同客户端默认值不一样：Clash/Mihomo 7890、
+/// Clash Verge 7897、Shadowrocket 类 10809/1080、Sing-box 2080 等。
+/// 自动探测按此顺序找第一个真正监听的端口。
+pub const COMMON_PORTS: &[u16] = &[7890, 7897, 7891, 10809, 1080, 10808, 2080, 2081, 8888, 7892];
+
 /// 出口策略。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -435,16 +440,104 @@ pub fn refresh() -> Result<String, String> {
     Ok(format!("{} 个节点（{}）", list.len(), protos.join(" / ")))
 }
 
-/// 本机是否放了 Clash / Mihomo 内核（`clash/` 目录）。
-pub fn core_installed() -> bool {
-    let d = crate::config::app_dir().join("clash");
-    ["mihomo.exe", "clash.exe", "mihomo", "clash"]
-        .iter()
-        .any(|f| d.join(f).is_file())
-}
+/// 内核可执行文件名（覆盖 Clash / Clash.Meta / Mihomo 及其变体）。
+const CORE_NAMES: &[&str] = &[
+    "mihomo.exe",
+    "clash.exe",
+    "clash-meta.exe",
+    "mihomo-party.exe",
+    "mihomo",
+    "clash",
+    "clash-meta",
+];
 
+/// 软件自带的 `clash/` 目录。
 pub fn dir() -> std::path::PathBuf {
     crate::config::app_dir().join("clash")
+}
+
+/// 在指定目录里找一个内核可执行文件，返回其路径。
+fn find_core_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    CORE_NAMES
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.is_file())
+}
+
+/// 找到的本机内核路径（先软件自带目录，再常见安装位置）。
+///
+/// 云电脑 / 无显卡场景下用户往往已经装了 Clash Verge / Mihomo Party，
+/// 与其让用户再放一份内核，不如直接认出已装的那个。
+pub fn find_core() -> Option<std::path::PathBuf> {
+    if let Some(p) = find_core_in(&dir()) {
+        return Some(p);
+    }
+    // 常见安装目录：Clash for Windows / Clash Verge / Mihomo Party / 用户自放
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for key in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+        if let Some(v) = std::env::var_os(key) {
+            let base = std::path::PathBuf::from(v);
+            roots.push(base.join("Clash for Windows"));
+            roots.push(base.join("Clash Verge").join("resources"));
+            roots.push(base.join("clash-verge").join("resources"));
+            roots.push(base.join("mihomo-party").join("resources"));
+            roots.push(base.join(".config").join("clash"));
+            roots.push(base.join(".config").join("mihomo"));
+        }
+    }
+    roots.into_iter().find_map(|r| find_core_in(&r))
+}
+
+/// 本机是否放了 Clash / Mihomo 内核（软件目录或常见安装位置）。
+pub fn core_installed() -> bool {
+    find_core().is_some()
+}
+
+/// 某个 `host:port` 端点此刻是否有人监听（用于探测本机已在跑的代理）。
+fn port_open(addr: &str) -> bool {
+    let addr = addr.trim();
+    let addr = addr.trim_start_matches("http://").trim_start_matches("socks5://");
+    let Ok(socket_addr) = addr.parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    std::net::TcpStream::connect_timeout(&socket_addr, std::time::Duration::from_millis(180))
+        .is_ok()
+}
+
+/// 探测当前端点是否可用（含用户改过的自定义端口）。
+pub fn endpoint_open() -> bool {
+    port_open(&endpoint())
+}
+
+/// 探测本机正在监听的代理端口，返回第一个可用的 `127.0.0.1:port`。
+/// 优先用已配置的端点，其次按 `COMMON_PORTS` 顺序找。
+pub fn detect_endpoint() -> Option<String> {
+    let configured = endpoint();
+    if port_open(&configured) {
+        return Some(configured);
+    }
+    let host = configured
+        .rsplit_once(':')
+        .map(|(h, _)| h.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    for port in COMMON_PORTS {
+        let candidate = format!("{host}:{port}");
+        if port_open(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// 代理出口是否真的可用：内核就位，或本机已有混合端口在监听。
+/// 这是 `capy.rs` 判断要不要把订阅写进 capy.yml 的统一入口。
+pub fn ready() -> bool {
+    core_installed() || endpoint_open() || detect_endpoint().is_some()
+}
+
+/// 自检摘要，供面板展示：内核路径 + 可用端口。
+pub fn diagnose() -> (Option<std::path::PathBuf>, Option<String>) {
+    (find_core(), detect_endpoint())
 }
 
 /// 首次启动准备目录；不影响已有配置。

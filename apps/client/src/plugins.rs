@@ -238,7 +238,7 @@ fn builtins() -> Vec<Value> {
             "id": "clashcore",
             "name": "ClashCore",
             "kind": "clash",
-            "description": "出口代理：为全部出口或指定插件分流，兼容 VMess / VLESS / SS 等订阅格式。",
+            "description": "出口代理：一键检测本机代理并启用，兼容 VMess / VLESS / SS 等订阅格式。",
             "version": "1.0.0",
             "author": "01Code"
         }),

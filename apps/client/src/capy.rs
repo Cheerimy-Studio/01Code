@@ -146,16 +146,9 @@ fn render_yaml(workspace_root: &str) -> String {
     out
 }
 
-/// 代理出口是否真的能用：内核就位，或本机已有混合端口在监听。
+/// 代理出口是否真的能用：交给 ClashCore 统一判断（内核/常见安装位置/本机端口探测）。
 fn clash_ready() -> bool {
-    if crate::clash::core_installed() {
-        return true;
-    }
-    std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], 7890)),
-        std::time::Duration::from_millis(200),
-    )
-    .is_ok()
+    crate::clash::ready()
 }
 
 /// 给面板用：订阅已填但出口不可用时的提示（None = 没有隐患）。

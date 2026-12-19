@@ -52,6 +52,8 @@ pub struct PluginsState {
     /// ClashCore 面板：上次解析结果
     pub clash_report: String,
     clash_rx: Option<Receiver<Result<String, String>>>,
+    /// ClashCore 面板：一键自检结果（内核 + 本机端口）
+    pub clash_detect_report: String,
 }
 
 impl PluginsState {
@@ -77,6 +79,7 @@ impl PluginsState {
             clash_parsing: false,
             clash_report: String::new(),
             clash_rx: None,
+            clash_detect_report: String::new(),
         };
         s.refresh();
         s
@@ -166,6 +169,37 @@ impl PluginsState {
             let _ = tx.send(plugins::probe(&id));
         });
         self.probe_rx = Some(rx);
+    }
+
+    /// 一键自检：找出本机内核与正在监听的代理端口，自动填好端点并开启全部出口。
+    /// 端口探测都是本机回环连接，很快，直接在 UI 线程做即可。
+    pub fn auto_detect_clash(&mut self) {
+        let (core, port) = crate::clash::diagnose();
+        let core_name = core
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string());
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(name) = core_name {
+            parts.push(format!("内核：{name}"));
+        } else {
+            parts.push("未找到内核".into());
+        }
+        if let Some(ep) = port {
+            parts.push(format!("本机代理：{ep}"));
+            // 自动填端点并开启「全部出口」，用户不必知道端口是多少
+            self.clash_endpoint = ep.clone();
+            let _ = crate::clash::set_endpoint(&ep);
+            let _ = crate::clash::set_mode(crate::clash::Mode::All);
+            self.clash_detect_report = format!("检测完成 · {} · 已自动启用", parts.join(" · "));
+            self.note_ok("代理已自动配置完成");
+        } else {
+            self.clash_detect_report = format!(
+                "检测完成 · {} · 未发现正在监听的端口，请先启动 Clash / Mihomo",
+                parts.join(" · ")
+            );
+            self.note_err("未检测到本机代理端口");
+        }
     }
 
     /// 拉取订阅并解析节点：网络在后台线程做，UI 只等结果。
@@ -1503,11 +1537,36 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     });
 }
 
-/// ClashCore 面板：订阅、解析、出口策略。真正的协议由本机内核负责，
-/// 这里只决定「哪些请求从哪个端口出去」。
+/// ClashCore 面板：一键检测 + 订阅 + 出口策略。
+///
+/// 配置尽量简单：默认只要点「一键检测」，自动认出本机内核与代理端口并启用；
+/// 端口、订阅、解析规则这些高级项按需展开，不用的模型（不带 -ads）无需碰。
 fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
     let mode = crate::clash::mode();
     let nodes = crate::clash::nodes();
+
+    // 快速配置：把「我该填什么端口」这个最大门槛收成一次点击。
+    card(ui, |ui| {
+        section_title(ui, "快速配置", "一键检测本机代理，自动填好端口并启用");
+        ui.add_space(6.0);
+        if button(ui, "一键检测并启用", 152.0, 30.0, Tone::Primary).clicked() {
+            s.auto_detect_clash();
+        }
+        if !s.clash_detect_report.is_empty() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(&s.clash_detect_report)
+                    .size(Txt::Caption.size())
+                    .color(t::MUTED),
+            );
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("只在用 -ads 广告模型时需要；只用普通模型可不开启。")
+                .size(Txt::Caption.size())
+                .color(t::FAINT),
+        );
+    });
 
     card(ui, |ui| {
         section_title(ui, "出口代理", "");
@@ -1538,54 +1597,52 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 }
             }
         });
+        // 手动端点收进折叠区：一键检测过的用户不需要看到它。
         ui.add_space(8.0);
-        ui.label(
-            RichText::new("本机代理端点")
-                .size(Txt::Label.size())
-                .color(t::TEXT2),
-        );
-        ui.add_space(3.0);
-        if s.clash_endpoint.is_empty() {
-            s.clash_endpoint = crate::clash::endpoint();
-        }
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 100.0).max(160.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::hover());
-            ui.painter().rect(
-                rect,
-                Rounding::same(9.0),
-                t::WHITE,
-                Stroke::new(1.0_f32, t::BORDER),
-            );
-            let mut child = ui.child_ui(
-                rect.shrink2(Vec2::new(10.0, 5.0)),
-                Layout::left_to_right(Align::Center),
-            );
-            let mut buf = s.clash_endpoint.clone();
-            child.add(
-                egui::TextEdit::singleline(&mut buf)
-                    .desired_width(child.available_width())
-                    .frame(false)
-                    .font(Txt::Mono.font())
-                    .text_color(t::TEXT)
-                    .hint_text("127.0.0.1:7890"),
-            );
-            if buf != s.clash_endpoint {
-                s.clash_endpoint = buf;
-            }
-            if button(ui, "保存端点", 88.0, 28.0, Tone::Secondary).clicked() {
-                match crate::clash::set_endpoint(&s.clash_endpoint.clone()) {
-                    Ok(()) => s.note_ok("代理端点已保存"),
-                    Err(e) => s.note_err(format!("保存失败：{e}")),
-                }
-            }
-        });
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("本机混合端口，Clash / Mihomo 默认 7890。")
+        egui::CollapsingHeader::new(
+            RichText::new("手动设置端口")
                 .size(Txt::Caption.size())
-                .color(t::FAINT),
-        );
+                .color(t::MUTED),
+        )
+        .id_source("clash-endpoint-advanced")
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            if s.clash_endpoint.is_empty() {
+                s.clash_endpoint = crate::clash::endpoint();
+            }
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 100.0).max(160.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::hover());
+                ui.painter().rect(
+                    rect,
+                    Rounding::same(9.0),
+                    t::WHITE,
+                    Stroke::new(1.0_f32, t::BORDER),
+                );
+                let mut child = ui.child_ui(
+                    rect.shrink2(Vec2::new(10.0, 5.0)),
+                    Layout::left_to_right(Align::Center),
+                );
+                let mut buf = s.clash_endpoint.clone();
+                child.add(
+                    egui::TextEdit::singleline(&mut buf)
+                        .desired_width(child.available_width())
+                        .frame(false)
+                        .font(Txt::Mono.font())
+                        .text_color(t::TEXT)
+                        .hint_text("127.0.0.1:7890"),
+                );
+                if buf != s.clash_endpoint {
+                    s.clash_endpoint = buf;
+                }
+                if button(ui, "保存", 68.0, 28.0, Tone::Secondary).clicked() {
+                    match crate::clash::set_endpoint(&s.clash_endpoint.clone()) {
+                        Ok(()) => s.note_ok("代理端点已保存"),
+                        Err(e) => s.note_err(format!("保存失败：{e}")),
+                    }
+                }
+            });
+        });
     });
 
     card(ui, |ui| {
@@ -1710,14 +1767,6 @@ fn clash_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
         });
     }
 
-    card(ui, |ui| {
-        section_title(ui, "与广告模型的关系", "只用普通模型可保持「关闭」");
-        ui.label(
-            RichText::new("名字带 -ads 的模型需美国出口，启用时才依赖本插件。")
-                .size(Txt::Caption.size())
-                .color(t::FAINT),
-        );
-    });
 }
 
 /// 状态胶囊：true 用绿色，false 用灰色（`off` 文案为空时只画绿色那个）。
