@@ -124,15 +124,13 @@ fn cover_image(ui: &mut egui::Ui, tex: &TextureHandle, width: f32, height: f32) 
     let u0 = (1.0 - uv_w) * 0.5;
     let v0 = (1.0 - uv_h) * 0.5;
     let uv = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(1.0 - u0, 1.0 - v0));
-    ui.painter_at(rect)
-        .image(tex.id(), rect, uv, Color32::WHITE);
-    ui.painter_at(rect)
-        .rect_stroke(rect, Rounding::same(9.0), Stroke::new(1.0_f32, t::BORDER));
+    crate::widgets::clip_at(ui, rect).image(tex.id(), rect, uv, Color32::WHITE);
+    crate::widgets::stroke_rect(&crate::widgets::clip_at(ui, rect), rect, 9.0, t::BORDER);
 }
 
 fn from_label(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-    icons::sparkle(&ui.painter_at(r), r.center(), 12.0, t::FAINT);
+    icons::sparkle(&crate::widgets::clip_at(ui, r), r.center(), 12.0, t::FAINT);
     ui.label(
         RichText::new("来自言灵中转")
             .size(Txt::Badge.size())
@@ -187,7 +185,7 @@ pub fn show_modal(ctx: &egui::Context, model: &mut Model) {
             ui.set_opacity(anim.clamp(0.0, 1.0));
             let (bar, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
-            accent_rule(&ui.painter_at(bar), bar, accent);
+            accent_rule(&crate::widgets::clip_at(ui, bar), bar, accent);
             egui::Frame::none()
                 .inner_margin(egui::Margin::symmetric(22.0, 16.0))
                 .show(ui, |ui| {
@@ -202,7 +200,7 @@ pub fn show_modal(ctx: &egui::Context, model: &mut Model) {
                             .x
                             + 20.0;
                         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
-                        let p = ui.painter_at(r);
+                        let p = crate::widgets::clip_at(ui, r);
                         p.add(Shape::rect_filled(r, Rounding::same(11.0), accent_soft));
                         crate::widgets::text_in_rect(
                             &p,
@@ -326,7 +324,7 @@ pub fn show_corner(ctx: &egui::Context, model: &mut Model) {
                     ui.set_width(width.max(280.0));
                     let (bar, _) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 11.0), Sense::hover());
-                    accent_rule(&ui.painter_at(bar), bar, accent);
+                    accent_rule(&crate::widgets::clip_at(ui, bar), bar, accent);
                     egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(16.0, 12.0))
                         .show(ui, |ui| {
@@ -342,7 +340,7 @@ pub fn show_corner(ctx: &egui::Context, model: &mut Model) {
                                     + 18.0;
                                 let (r, _) =
                                     ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
-                                let p = ui.painter_at(r);
+                                let p = crate::widgets::clip_at(ui, r);
                                 p.add(Shape::rect_filled(r, Rounding::same(10.0), accent_soft));
                                 crate::widgets::text_in_rect(
                                     &p,
@@ -433,7 +431,7 @@ pub fn draw_inline(
                     .x
                     + 16.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::new(w, 19.0), Sense::hover());
-                let p = ui.painter_at(r);
+                let p = crate::widgets::clip_at(ui, r);
                 p.add(Shape::rect_filled(r, Rounding::same(9.0), accent_soft));
                 crate::widgets::text_in_rect(
                     &p,

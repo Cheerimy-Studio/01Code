@@ -18,7 +18,7 @@
 //! 父 painter，动画位移与投影不会被单卡裁剪吃掉。
 
 use crate::{theme as t, widgets};
-use eframe::egui::{self, Align2, Color32, Id, Painter, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Id, Painter, Pos2, Rect, Rounding, Sense, Vec2};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -338,10 +338,6 @@ fn paint_card(p: &Painter, rect: Rect, kind: Kind, text: &str, alpha: f32) {
     let body = widgets::ellipsize_tail(p, text, &body_font, rect.width() - 58.0 - 12.0);
     widgets::draw_text_centered_y(p, tx, body_cy, &body, body_font, tint(s.body));
 
-    // 外圈深色细边框：内缩 0.5px 与全站卡片一致，避免顶边被切。
-    p.rect_stroke(
-        rect.shrink(0.5),
-        Rounding::same(9.5),
-        Stroke::new(1.0_f32, tint(s.border)),
-    );
+    // 外圈深色细边框：与全站卡片共用统一描边函数（内缩半个线宽）。
+    widgets::stroke_rect(p, rect, 9.5, tint(s.border));
 }

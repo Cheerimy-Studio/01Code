@@ -72,7 +72,7 @@ fn session_row(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             icons::check(
-                &ui.painter_at(ok_r),
+                &crate::widgets::clip_at(ui, ok_r),
                 ok_r.center(),
                 9.0,
                 if oresp.hovered() { t::ACCENT } else { t::MUTED },
@@ -97,7 +97,7 @@ fn session_row(
         Pos2::new(rect.left() + 12.0, rect.top()),
         Pos2::new(rect.right() - 56.0, rect.bottom()),
     );
-    let p_title = ui.painter_at(title_clip);
+    let p_title = crate::widgets::clip_at(ui, title_clip);
     // 长标题字符级截断补「…」，不再让裁剪矩形硬切掉半个字
     let shown = super::model_picker::ellipsize_if_needed(
         &p_title,
@@ -113,7 +113,7 @@ fn session_row(
         crate::widgets::Txt::Body,
         if selected { t::TEXT } else { t::TEXT2 },
     );
-    let p_time = ui.painter_at(rect);
+    let p_time = crate::widgets::clip_at(ui, rect);
     // 右对齐：先测宽再按左端绘制，才能用同一套光学补偿
     let time = rel_time(s.created_at);
     let tw = p_time
@@ -181,7 +181,7 @@ fn workspace_row(
 ) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, WS_ROW_H), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let cy = rect.center().y;
 
     // 文件夹按钮：整块 20×20 都可点，悬停给底色，指针变手型
@@ -271,7 +271,7 @@ fn workspace_row(
         Pos2::new(text_right, rect.bottom()),
     );
     crate::widgets::txt(
-        &ui.painter_at(clip),
+        &crate::widgets::clip_at(ui, clip),
         rect.left() + 24.0,
         cy,
         name,
@@ -403,7 +403,7 @@ fn menu_row(ui: &mut egui::Ui, label: &str, icon: crate::icons::Icon, selected: 
             if selected { t::SELECTED } else { t::HOVER },
         ));
     }
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let cy = rect.center().y;
     crate::icons::paint_icon(
         &p,
@@ -430,7 +430,13 @@ fn icon_button(ui: &mut egui::Ui, icon: crate::icons::Icon) -> bool {
         ui.painter()
             .add(Shape::rect_filled(rect, Rounding::same(6.0), t::HOVER));
     }
-    crate::icons::paint_icon(&ui.painter_at(rect), icon, rect.center(), 13.0, t::MUTED);
+    crate::icons::paint_icon(
+        &crate::widgets::clip_at(ui, rect),
+        icon,
+        rect.center(),
+        13.0,
+        t::MUTED,
+    );
     resp.clicked()
 }
 
@@ -464,7 +470,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             let (brand_rect, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
             {
-                let p = ui.painter_at(brand_rect);
+                let p = crate::widgets::clip_at(ui, brand_rect);
                 let cy = brand_rect.center().y;
                 logo::paint_tile(
                     &p,
@@ -545,7 +551,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             let (head, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), HEAD_H), Sense::hover());
             crate::widgets::txt_in(
-                &ui.painter_at(head),
+                &crate::widgets::clip_at(ui, head),
                 Rect::from_min_max(
                     Pos2::new(head.left() + 2.0, head.top()),
                     Pos2::new(head.right() - 56.0, head.bottom()),
@@ -784,7 +790,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             // 底部用户行：整行可点击，头像与两行文字在区域内垂直居中
             let (rect, resp) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), user_h), Sense::click());
-            let p = ui.painter_at(rect);
+            let p = crate::widgets::clip_at(ui, rect);
             let sep_y = rect.top() + 0.5;
             let cy = (sep_y + rect.bottom() - 8.0) * 0.5;
             let connected = model.settings.key_configured;
@@ -830,7 +836,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 Pos2::new(rect.left() + 40.0, rect.top()),
                 Pos2::new(rect.right() - 34.0, rect.bottom()),
             );
-            let pt = ui.painter_at(clip);
+            let pt = crate::widgets::clip_at(ui, clip);
             // 按实际字形高度居中两行文字，避免固定偏移在不同字号/缩放下偏低
             let name_gal = pt.layout_no_wrap(name, Txt::Section.font(), t::TEXT);
             let sub_gal = pt.layout_no_wrap(sub.to_string(), Txt::Caption.font(), t::FAINT);

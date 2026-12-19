@@ -283,11 +283,7 @@ fn welcome(ui: &mut egui::Ui, model: &mut Model) {
                 Rounding::same(15.0),
                 if hover { t::ACCENT_SOFT } else { t::WHITE },
             ));
-            p.add(Shape::rect_stroke(
-                r,
-                Rounding::same(15.0),
-                Stroke::new(1.0_f32, if hover { t::BORDER_CARD } else { t::BORDER }),
-            ));
+            crate::widgets::stroke_rect(p, r, 15.0, if hover { t::BORDER_CARD } else { t::BORDER });
             crate::widgets::text_in_rect(
                 p,
                 r,
@@ -340,7 +336,7 @@ fn plan_card(ui: &mut egui::Ui, todo: &[crate::events::TodoItem]) {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                     match item.state {
                         TodoState::Done => {
-                            icons::check(&ui.painter_at(r), r.center(), 12.0, t::GRN);
+                            icons::check(&crate::widgets::clip_at(ui, r), r.center(), 12.0, t::GRN);
                         }
                         TodoState::Running => {
                             ui.put(
@@ -349,7 +345,7 @@ fn plan_card(ui: &mut egui::Ui, todo: &[crate::events::TodoItem]) {
                             );
                         }
                         TodoState::Pending => {
-                            ui.painter_at(r).add(Shape::circle_stroke(
+                            crate::widgets::clip_at(ui, r).add(Shape::circle_stroke(
                                 r.center(),
                                 4.0,
                                 Stroke::new(1.2_f32, t::FAINT),
@@ -402,7 +398,7 @@ fn header(ui: &mut egui::Ui, model: &Model) {
                     .x;
                 let (tr, _) = ui.allocate_exact_size(Vec2::new(tw + 1.0, 20.0), Sense::hover());
                 widgets::text_in_rect(
-                    &ui.painter_at(tr),
+                    &crate::widgets::clip_at(ui, tr),
                     tr,
                     &title,
                     font,
@@ -451,7 +447,7 @@ fn render_item(
                 let (row, _) =
                     ui.allocate_exact_size(Vec2::new(row_w, row_h + 6.0), Sense::hover());
                 let mut x = row.right();
-                let p = ui.painter_at(row);
+                let p = crate::widgets::clip_at(ui, row);
                 for entry in shown.iter().rev() {
                     let r = egui::Rect::from_min_size(
                         Pos2::new(x - entry.size.x, row.top()),
@@ -460,11 +456,7 @@ fn render_item(
                     match entry.texture {
                         Some(tid) => {
                             paint_image_contain(&p, r, tid, entry.aspect, 10.0);
-                            p.add(Shape::rect_stroke(
-                                r,
-                                Rounding::same(10.0),
-                                Stroke::new(1.0_f32, t::BORDER),
-                            ));
+                            crate::widgets::stroke_rect(&p, r, 10.0, t::BORDER);
                         }
                         None => paint_file_chip(&p, r, &entry.name, 6.0),
                     }
@@ -508,7 +500,7 @@ fn render_item(
                 .layout_no_wrap(u.time.clone(), Txt::Caption.font(), t::FAINT);
             let ta = trow.right() - 2.0 - tgal.size().x;
             crate::widgets::txt(
-                &ui.painter_at(trow),
+                &crate::widgets::clip_at(ui, trow),
                 ta,
                 trow.center().y,
                 &u.time,
@@ -583,17 +575,13 @@ fn sys_row(ui: &mut egui::Ui, text: &str) {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
     let hot = resp.hovered();
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(
         rect,
         Rounding::same(9.0),
         if hot { t::WARN_BG_HOT } else { t::WARN_BG },
     ));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(9.0),
-        Stroke::new(1.0_f32, t::WARN_BR),
-    ));
+    crate::widgets::stroke_rect(&p, rect, 9.0, t::WARN_BR);
     let cy = rect.center().y;
     // 圆形感叹号
     let ic = Pos2::new(rect.left() + 15.0, cy);
@@ -788,7 +776,7 @@ fn render_think(ui: &mut egui::Ui, stream: &Stream) {
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     if hovered {
         p.add(Shape::rect_filled(rect, Rounding::same(7.0), t::HOVER));
     }
@@ -1137,13 +1125,9 @@ fn render_table(ui: &mut egui::Ui, lines: &[&str], start: usize) -> usize {
     let total_h = header_h + row_heights.iter().sum::<f32>() + 2.0;
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(rect, Rounding::same(8.0), t::WHITE));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(8.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(&p, rect, 8.0, t::BORDER);
     let header_rect = egui::Rect::from_min_size(rect.min, Vec2::new(avail, header_h));
     p.add(Shape::rect_filled(
         header_rect,
@@ -1315,11 +1299,7 @@ fn flush_code(ui: &mut egui::Ui, lines: &[String]) {
     );
     let p = ui.painter();
     p.add(Shape::rect_filled(rect, Rounding::same(9.0), t::PANEL));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(9.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, rect, 9.0, t::BORDER);
     let mut y = rect.top() + pad;
     for g in &galleys {
         p.galley(Pos2::new(rect.left() + pad, y), g.clone(), t::TEXT2);
@@ -1407,7 +1387,7 @@ fn render_tool(ui: &mut egui::Ui, node: &crate::model::ToolNode, _is_first: bool
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let hot = resp.hovered() & expandable;
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     // 悬浮只加深整行底色，不再画一个圆角方框：方框会像一张独立的卡片，
     // 和会话流的行式排版不搭。
     if hot {
@@ -1458,7 +1438,7 @@ fn render_tool(ui: &mut egui::Ui, node: &crate::model::ToolNode, _is_first: bool
     // 统一走光学居中：所有行用同一个 `cy` 基准，
     // 之前这里单独叠加补偿而图标用几何中心，导致文字比左侧圆点低 1~2px。
     widgets::draw_text_centered_y(
-        &ui.painter_at(clip),
+        &crate::widgets::clip_at(ui, clip),
         text_x,
         rect.center().y,
         &label,
@@ -1517,7 +1497,7 @@ fn render_tool(ui: &mut egui::Ui, node: &crate::model::ToolNode, _is_first: bool
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
                         let ang = ui.input(|i| i.time) as f32 * 4.0;
                         let c = r.center();
-                        let rp = ui.painter_at(r);
+                        let rp = crate::widgets::clip_at(ui, r);
                         rp.add(Shape::circle_stroke(
                             c,
                             4.5,
@@ -1639,11 +1619,7 @@ fn render_diff(ui: &mut egui::Ui, d: &crate::events::Diff) {
     );
     let p = ui.painter();
     p.add(Shape::rect_filled(card, Rounding::same(10.0), t::PANEL));
-    p.add(Shape::rect_stroke(
-        card,
-        Rounding::same(10.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, card, 10.0, t::BORDER);
     let hy = card.top() + pad + 8.0;
     crate::widgets::draw_text_centered_y(
         p,
@@ -1693,7 +1669,7 @@ fn render_approval(ui: &mut egui::Ui, a: &Approval, clicks: &mut Vec<(String, bo
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                let p = ui.painter_at(r);
+                let p = crate::widgets::clip_at(ui, r);
                 p.add(Shape::convex_polygon(
                     vec![
                         Pos2::new(r.center().x, r.top() + 2.0),
@@ -1791,7 +1767,7 @@ fn render_approval(ui: &mut egui::Ui, a: &Approval, clicks: &mut Vec<(String, bo
 fn busy_line(ui: &mut egui::Ui, secs: u64, tool: Option<&str>) {
     let w = ui.available_width();
     let (head, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
-    let p = ui.painter_at(head);
+    let p = crate::widgets::clip_at(ui, head);
     let tile = Rect::from_center_size(
         Pos2::new(head.left() + 11.0, head.center().y),
         Vec2::splat(20.0),
@@ -1811,7 +1787,7 @@ fn busy_line(ui: &mut egui::Ui, secs: u64, tool: Option<&str>) {
     if secs >= 1 {
         let (row, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
         crate::widgets::txt(
-            &ui.painter_at(row),
+            &crate::widgets::clip_at(ui, row),
             row.left() + 1.0,
             row.center().y,
             &fmt_elapsed(secs),
@@ -1823,7 +1799,7 @@ fn busy_line(ui: &mut egui::Ui, secs: u64, tool: Option<&str>) {
 
     // 运行中的工具行：终端图标 + 「运行 开始处理」+ 转圈
     let (row, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-    let p = ui.painter_at(row);
+    let p = crate::widgets::clip_at(ui, row);
     let cy = row.center().y;
     icons::terminal(&p, Pos2::new(row.left() + 9.0, cy), 11.0, t::STEP_TX);
     // 显示真实正在跑的工具名，而不是笼统的「开始处理」
@@ -2045,11 +2021,7 @@ fn chip_width(ui: &egui::Ui, name: &str) -> f32 {
 /// 画一枚文件卡：左侧彩色类型徽标 + 右侧文件名。
 fn paint_file_chip(p: &egui::Painter, rect: Rect, name: &str, right_pad: f32) {
     p.add(Shape::rect_filled(rect, Rounding::same(10.0), t::WHITE));
-    p.add(Shape::rect_stroke(
-        rect,
-        Rounding::same(10.0),
-        Stroke::new(1.0_f32, t::BORDER),
-    ));
+    crate::widgets::stroke_rect(p, rect, 10.0, t::BORDER);
     let (color, label) = ext_badge(name);
     let badge = Rect::from_center_size(
         Pos2::new(rect.left() + 8.0 + 15.0, rect.center().y),
@@ -2186,7 +2158,7 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
             if model.edit_turn.is_some() {
                 let (r, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-                let p = ui.painter_at(r);
+                let p = crate::widgets::clip_at(ui, r);
                 p.add(Shape::rect_filled(r, Rounding::same(8.0), t::WARN_BG));
                 crate::widgets::txt(
                     &p,
@@ -2204,7 +2176,12 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                 if xresp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                icons::close(&ui.painter_at(xr), xr.center(), 8.0, t::WARN_TX);
+                icons::close(
+                    &crate::widgets::clip_at(ui, xr),
+                    xr.center(),
+                    8.0,
+                    t::WARN_TX,
+                );
                 if xresp.clicked() {
                     model.cancel_edit();
                 }
@@ -2227,15 +2204,11 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                                     Vec2::new(chip_width(ui, &att.name) + 22.0, PENDING_CHIP_H)
                                 };
                                 let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                                let p = ui.painter_at(r);
+                                let p = crate::widgets::clip_at(ui, r);
                                 match (&att.texture, thumb) {
                                     (Some(tex), true) => {
                                         paint_image_contain(&p, r, tex.id(), att.aspect(), 10.0);
-                                        p.add(Shape::rect_stroke(
-                                            r,
-                                            Rounding::same(10.0),
-                                            Stroke::new(1.0_f32, t::BORDER),
-                                        ));
+                                        crate::widgets::stroke_rect(&p, r, 10.0, t::BORDER);
                                     }
                                     _ => paint_file_chip(&p, r, &att.name, 26.0),
                                 }
@@ -2256,7 +2229,7 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                                 if xresp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                                let p = ui.painter_at(xr);
+                                let p = crate::widgets::clip_at(ui, xr);
                                 let hot = xresp.hovered();
                                 p.add(Shape::circle_filled(
                                     xr.center(),
@@ -2383,7 +2356,7 @@ fn composer_bar(ui: &mut egui::Ui, model: &mut Model, _can_send: bool) {
     if sresp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let sp = ui.painter_at(send_r);
+    let sp = crate::widgets::clip_at(ui, send_r);
     let sfill = if show_send {
         if !has_text {
             Color32::from_rgb(0xE3, 0xDD, 0xD2)
@@ -2446,7 +2419,7 @@ fn composer_bar(ui: &mut egui::Ui, model: &mut Model, _can_send: bool) {
     if plus_hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let pp = ui.painter_at(plus_r);
+    let pp = crate::widgets::clip_at(ui, plus_r);
     if plus_hot {
         pp.add(Shape::circle_filled(plus_r.center(), 14.0, t::HOVER));
     }
@@ -2579,7 +2552,7 @@ fn prompt_mode_chip(ui: &mut egui::Ui, model: &mut Model) {
         .x;
     let width = (text_w + 20.0).clamp(66.0, 104.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let hover = resp.hovered();
     let bg = if roleplay {
         t::GOLD_CHIP_BG
@@ -2592,11 +2565,9 @@ fn prompt_mode_chip(ui: &mut egui::Ui, model: &mut Model) {
         p.add(Shape::rect_filled(rect, Rounding::same(9.0), bg));
     }
     if roleplay {
-        p.add(Shape::rect_stroke(
-            rect,
-            Rounding::same(9.0),
-            Stroke::new(1.0_f32, t::GOLD_CHIP_BR),
-        ));
+        // 描边走统一函数：内缩半个线宽，整条边框落在 rect 内；
+        // 直接用 Shape::rect_stroke 的外圈半像素会被 `painter_at(rect)` 裁掉。
+        widgets::stroke_rect(&p, rect, 9.0, t::GOLD_CHIP_BR);
     }
     widgets::draw_text_centered_y(
         &p,
@@ -2630,7 +2601,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
     let popup_id = egui::Id::new("composer-access-mode");
     let open = ui.memory(|m| m.is_popup_open(popup_id));
     let hover = resp.hovered() || open;
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     if hover {
         p.add(Shape::rect_filled(rect, Rounding::same(9.0), t::HOVER));
     }
@@ -2706,7 +2677,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                         if selected { t::ACCENT_SOFT } else { t::HOVER },
                     ));
                 }
-                let pr = ui.painter_at(r);
+                let pr = crate::widgets::clip_at(ui, r);
                 let warn = i > 0;
                 let icon_color = if warn {
                     Color32::from_rgb(0xB4, 0x53, 0x09)
@@ -2793,7 +2764,7 @@ fn context_button(ui: &mut egui::Ui, model: &mut Model) {
         model.ctx_popup_last = now;
     }
     let open = hovered || resp.clicked() || now - model.ctx_popup_last < 0.28;
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.circle_filled(
         rect.center(),
         14.0,
@@ -2885,7 +2856,7 @@ fn context_popup(ctx: &egui::Context, model: &Model, anchor: Rect) -> egui::Resp
                     ui.add_space(8.0);
                     let (bar, _) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 7.0), Sense::hover());
-                    let p = ui.painter_at(bar);
+                    let p = crate::widgets::clip_at(ui, bar);
                     p.add(Shape::rect_filled(bar, Rounding::same(3.5), t::SELECTED));
                     let fill = (bar.width() * pct / 100.0).clamp(0.0, bar.width());
                     if fill > 0.5 {

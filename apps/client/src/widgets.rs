@@ -42,7 +42,7 @@ pub fn chip(ui: &mut Ui, text: &str, kind: Chip) {
         .height(20.0);
     let w = PillStyle::width_for(ui.painter(), text, &style);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, style.height), Sense::hover());
-    PillStyle::paint(&ui.painter_at(rect), rect, text, &style);
+    PillStyle::paint(&clip_at(ui, rect), rect, text, &style);
 }
 
 // ─────────── 垂直居中：全站唯一基准 ───────────
@@ -496,6 +496,24 @@ pub fn stroke_rect(p: &Painter, rect: Rect, rounding: f32, color: Color32) {
     stroke_rect_w(p, rect, rounding, 1.0, color);
 }
 
+/// 「描边安全」的裁剪画笔：与 `ui.painter_at(rect)` 完全等价，只是把裁剪矩形
+/// 向外放宽 `pad`（通常 1~2px）。
+///
+/// 为什么需要它：egui 把描边以路径为中心向两侧铺，`painter_at(rect)` 的裁剪
+/// 恰好等于控件矩形，落在 rect 外侧的那半圈描边（以及抗锯齿外沿）会被裁掉，
+/// 表现为某个控件的边框「缺一条 / 少半根」。统一描边函数已经内缩半个线宽，
+/// 这里再放宽裁剪作为**兜底**：任何后续新增的描边/光晕/阴影即使忘了内缩，
+/// 也不会再被裁剪。
+pub fn clip_at(ui: &Ui, rect: Rect) -> Painter {
+    clip_at_pad(ui, rect, 2.0)
+}
+
+/// 同 `clip_at`，可指定外扩量（图层与父裁剪仍会求交，不会画出安全区）。
+pub fn clip_at_pad(ui: &Ui, rect: Rect, pad: f32) -> Painter {
+    let p = ui.painter().with_clip_rect(rect.expand(pad.max(0.0)));
+    p
+}
+
 /// 同 `stroke_rect`，可指定线宽（线宽 w 时内缩 w/2）。
 pub fn stroke_rect_w(p: &Painter, rect: Rect, rounding: f32, width: f32, color: Color32) {
     let inset = (width * 0.5).max(0.0);
@@ -604,6 +622,77 @@ pub fn icon_circle(p: &Painter, c: Pos2, s: f32, color: Color32) {
         s * 0.42,
         Stroke::new(1.8_f32, color),
     ));
+}
+
+#[cfg(test)]
+mod clipping_tests {
+    use super::{clip_at, clip_at_pad, stroke_rect};
+    use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Vec2};
+
+    #[test]
+    fn unified_stroke_sits_inside_allocated_rect() {
+        // stroke_rect 必须把描边落在 rect 内：中心线 = rect 边界向内缩半个线宽，
+        // 否则被 `clip_at` 的安全区（rect ± 2px）之外挡住时会缺线。
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(80.0, 28.0), Sense::hover());
+                let p = clip_at_pad(ui, rect, 2.0);
+                stroke_rect(&p, rect, 9.0, Color32::RED);
+            });
+        });
+        let mut found = None;
+        fn walk(shapes: &[egui::epaint::ClippedShape], out: &mut Option<(Rect, f32)>) {
+            for cs in shapes {
+                if let Shape::Rect(rs) = &cs.shape {
+                    out.replace((rs.rect, rs.stroke.width));
+                }
+            }
+        }
+        walk(&output.shapes, &mut found);
+        let (r, w) = found.expect("应画出矩形描边");
+        assert!((w - 1.0).abs() < 1e-6);
+        // 线宽 1 → 描边中心线相对原 rect 内缩 0.5
+        let orig = Rect::from_min_size(r.min, Vec2::new(80.0, 28.0));
+        assert!(r.width() < 80.0 && r.height() < 28.0, "描边应内缩: {r:?}");
+        assert!((orig.width() - r.width() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn clip_at_is_wider_than_control_rect() {
+        // 安全裁剪必须比控件矩形宽出至少 1px（含抗锯齿外沿），
+        // 这样即使有描边/光晕/阴影落在 rect 外一点也不会被裁掉。
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(80.0, 28.0), Sense::hover());
+                let p = clip_at(ui, rect);
+                // 在控件 rect 的外沿上画一条线：若裁剪没放宽就会被切掉
+                p.add(Shape::line_segment(
+                    [rect.left_top(), rect.left_bottom()],
+                    egui::Stroke::new(1.0_f32, Color32::RED),
+                ));
+            });
+        });
+        let mut clips: Vec<Rect> = Vec::new();
+        for cs in &output.shapes {
+            if let Shape::LineSegment { .. } = &cs.shape {
+                clips.push(cs.clip_rect);
+            }
+        }
+        // 至少一个裁剪矩形覆盖了控件区域
+        assert!(!clips.is_empty(), "应画出线段");
+        let c = clips[0];
+        assert!(c.width() > 80.0 && c.height() > 28.0, "裁剪应放宽: {c:?}");
+    }
 }
 
 #[cfg(test)]

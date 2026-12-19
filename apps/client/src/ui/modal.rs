@@ -171,7 +171,7 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                                             t::SKY_CHIP_BG,
                                         );
                                         icons::user(
-                                            &ui.painter_at(r),
+                                            &crate::widgets::clip_at(ui, r),
                                             r.center(),
                                             20.0,
                                             t::ACCENT_DEEP,
@@ -523,7 +523,7 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                     let (tr, _) =
                         ui.allocate_exact_size(Vec2::new(text_w.max(12.0), row_h), Sense::hover());
                     crate::widgets::txt(
-                        &ui.painter_at(tr),
+                        &crate::widgets::clip_at(ui, tr),
                         tr.left(),
                         tr.center().y,
                         &status,

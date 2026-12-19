@@ -422,7 +422,7 @@ pub enum Tone {
 pub fn button(ui: &mut egui::Ui, label: &str, w: f32, h: f32, tone: Tone) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let hovered = resp.hovered();
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let (fill, border, tx) = match tone {
         Tone::Primary => (
             if hovered { t::ACCENT_DEEP } else { t::ACCENT },
@@ -481,7 +481,7 @@ use crate::widgets::Txt;
 
 fn disabled_button(ui: &mut egui::Ui, label: &str, w: f32, h: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(rect, Rounding::same(8.0), t::WHITE));
     crate::widgets::stroke_rect(&p, rect, 8.0, t::BORDER);
     let font = Txt::Caption.font();
@@ -506,7 +506,7 @@ fn tab(ui: &mut egui::Ui, s: &mut SkillsState, idx: u8, label: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
     let on = s.tab == idx;
     let hovered = resp.hovered();
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let fill = if on {
         t::SKY_CHIP_BG
     } else if hovered {
@@ -546,7 +546,7 @@ fn icon_btn(
     tip: &str,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     if resp.hovered() || active {
         p.add(Shape::rect_filled(
             rect,
@@ -589,7 +589,7 @@ fn hairline(ui: &mut egui::Ui) {
 fn chip_text(ui: &mut egui::Ui, text: &str, size: f32, bg: Color32, br: Color32, tx: Color32) {
     let w = text_width(ui, text, size) + 12.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, size + 7.0), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(rect, Rounding::same(5.0), bg));
     if br != Color32::TRANSPARENT {
         crate::widgets::stroke_rect(&p, rect, 5.0, br);
@@ -623,7 +623,7 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     let font = Txt::Caption.font();
     let w = text_width(ui, label, 11.5) + 24.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(
         rect,
         Rounding::same(14.0),
@@ -659,7 +659,7 @@ fn toggle_switch(ui: &mut egui::Ui, on: bool) -> bool {
     let size = Vec2::new(36.0, 20.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let k = ui.ctx().animate_bool(resp.id, on);
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let off = Color32::from_rgb(0xDF, 0xD9, 0xCD);
     // 开启态用主题琥珀，与整站配色统一（绿色只留给"成功/产物"语义）
     let bg = widgets::lerp(off, t::ACCENT, k);
@@ -694,7 +694,7 @@ fn skill_badge(ui: &mut egui::Ui, name: &str, size: f32) {
     });
     let color = palette[hash % palette.len()];
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let rounding = Rounding::same(size * 0.32);
     p.add(Shape::rect_filled(rect, rounding, color));
     let initial = name
@@ -966,7 +966,7 @@ fn add_menu(ui: &egui::Ui, menu_id: egui::Id, anchor: Rect, s: &mut SkillsState)
 fn menu_item(ui: &mut egui::Ui, label: &str, hint: &str) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     if resp.hovered() {
         p.add(Shape::rect_filled(
             rect.shrink2(Vec2::new(3.0, 1.0)),
@@ -1040,7 +1040,7 @@ fn toast(ui: &mut egui::Ui, s: &mut SkillsState) {
     let w = want.min(ui.available_width()).max(PAD_L * 2.0 + ICON + GAP);
     let h = 30.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(rect, Rounding::same(9.0), bg));
     crate::widgets::stroke_rect(&p, rect, 9.0, br);
     let cy = rect.center().y;
@@ -1061,7 +1061,7 @@ fn toast(ui: &mut egui::Ui, s: &mut SkillsState) {
         .interact(close_r, ui.id().with("skill-toast-close"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     icons::close(
-        &ui.painter_at(close_r),
+        &crate::widgets::clip_at(ui, close_r),
         close_r.center(),
         7.0,
         if cresp.hovered() { t::TEXT2 } else { tx },
@@ -1167,7 +1167,7 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, width: f32) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                icons::search(&ui.painter_at(r), r.center(), 12.0, t::FAINT);
+                icons::search(&crate::widgets::clip_at(ui, r), r.center(), 12.0, t::FAINT);
                 let clear_w = if text.is_empty() { 0.0 } else { 20.0 };
                 ui.add(
                     egui::TextEdit::singleline(text)
@@ -1185,7 +1185,7 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, width: f32) {
 
 fn clear_x(ui: &mut egui::Ui) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     if resp.hovered() {
         p.add(Shape::rect_filled(rect, Rounding::same(8.0), t::HOVER));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1205,7 +1205,7 @@ fn section_header(ui: &mut egui::Ui, title: &str, count: usize) {
         );
         // 计数做成淡淡的圆角小胶囊，比裸数字更能看出是"数量"而不是标题的一部分
         let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 17.0), Sense::hover());
-        let p = ui.painter_at(r);
+        let p = crate::widgets::clip_at(ui, r);
         p.add(Shape::rect_filled(r, Rounding::same(8.5), t::HOVER));
         crate::widgets::text_in_rect(
             &p,
@@ -1238,7 +1238,7 @@ fn empty_state(ui: &mut egui::Ui, s: &mut SkillsState) {
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 22.0, t::ACCENT_SOFT);
-                icons::sparkle(&ui.painter_at(r), r.center(), 18.0, t::ACCENT);
+                icons::sparkle(&crate::widgets::clip_at(ui, r), r.center(), 18.0, t::ACCENT);
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(if s.items.is_empty() {
@@ -1688,7 +1688,12 @@ fn config_card(ui: &mut egui::Ui, s: &mut SkillsState, item: &skills::Skill) {
                 ui.horizontal(|ui| {
                     if valid {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                        icons::check(&ui.painter_at(r), r.center(), 9.0, t::GRN_CHIP_TX);
+                        icons::check(
+                            &crate::widgets::clip_at(ui, r),
+                            r.center(),
+                            9.0,
+                            t::GRN_CHIP_TX,
+                        );
                         ui.label(
                             RichText::new("JSON 对象合法")
                                 .size(Txt::Micro.size())
@@ -1696,7 +1701,7 @@ fn config_card(ui: &mut egui::Ui, s: &mut SkillsState, item: &skills::Skill) {
                         );
                     } else {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                        icons::warning(&ui.painter_at(r), r.center(), 9.0, t::DEL_TX);
+                        icons::warning(&crate::widgets::clip_at(ui, r), r.center(), 9.0, t::DEL_TX);
                         ui.label(
                             RichText::new("需要合法的 JSON 对象，否则无法保存")
                                 .size(Txt::Micro.size())
@@ -2087,7 +2092,7 @@ fn input_box(ui: &mut egui::Ui, text: &mut String, hint: &str, rows: usize) -> e
 fn template_chip(ui: &mut egui::Ui, label: &str, body: &str, s: &mut SkillsState) {
     let w = text_width(ui, label, 11.0) + 26.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w.max(72.0), 28.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(
         rect,
         Rounding::same(8.0),

@@ -342,7 +342,7 @@ fn capy_help_modal(ctx: &egui::Context, model: &mut Model) {
             for (no, title, detail) in steps {
                 ui.horizontal_top(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                    let p = ui.painter_at(r);
+                    let p = crate::widgets::clip_at(ui, r);
                     p.add(Shape::circle_filled(r.center(), 9.0, t::GOLD_CHIP_BG));
                     crate::widgets::txt(
                         &p,
@@ -668,7 +668,7 @@ fn plugin_card(
 ) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CARD_H), Sense::click());
     let hovered = resp.hovered();
-    let p_ = ui.painter_at(rect);
+    let p_ = crate::widgets::clip_at(ui, rect);
     crate::widgets::filled_stroke_rect(
         &p_,
         rect,
@@ -981,7 +981,7 @@ fn detail_header(ui: &mut egui::Ui, p: &plugins::Plugin) {
         TAGS_GAP + rows_n * TAG_H + (rows_n - 1.0).max(0.0) * TAG_GAP
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ICON + tags_h), Sense::hover());
-    let painter = ui.painter_at(rect);
+    let painter = crate::widgets::clip_at(ui, rect);
 
     let icon = Rect::from_min_size(rect.min, Vec2::splat(ICON));
     painter.rect_filled(icon, Rounding::same(12.0), t::SKY_CHIP_BG);
@@ -1176,7 +1176,7 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
                                 Vec2::new(ui.available_width(), 20.0),
                                 Sense::hover(),
                             );
-                            let pr = ui.painter_at(row);
+                            let pr = crate::widgets::clip_at(ui, row);
                             icons::warning(
                                 &pr,
                                 Pos2::new(row.left() + 7.0, row.center().y),
@@ -1319,7 +1319,7 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
                 ui.painter()
                     .rect_filled(r, Rounding::same(8.0), t::SKY_CHIP_BG);
             }
-            let pr = ui.painter_at(r);
+            let pr = crate::widgets::clip_at(ui, r);
             // 名字自绘：左对齐 + 统一光学中线，hover/选中不再改变位置
             let name_font = Txt::Body.font();
             let name_w = pr
@@ -1590,7 +1590,7 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
             if resp.hovered() {
                 ui.painter().rect_filled(r, Rounding::same(7.0), t::HOVER);
             }
-            let pr = ui.painter_at(r);
+            let pr = crate::widgets::clip_at(ui, r);
             // 序号用圆形徽章（米底棕字），和「如何取 Cookie」弹窗里的步骤编号同一形态
             let badge =
                 Rect::from_center_size(Pos2::new(r.left() + 13.0, r.center().y), Vec2::splat(18.0));
@@ -1632,7 +1632,7 @@ fn capy_panel(ui: &mut egui::Ui, s: &mut PluginsState) {
                 .interact(del, ui.id().with(("capy-del", i)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             icons::close(
-                &ui.painter_at(del),
+                &crate::widgets::clip_at(ui, del),
                 del.center(),
                 6.0,
                 if dresp.hovered() { t::DEL_TX } else { t::FAINT },
@@ -1980,7 +1980,7 @@ fn mask_cookie(c: &str) -> String {
 
 fn empty(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 180.0), Sense::hover());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let cy = rect.center().y;
     for (dy, text, size, color) in [
         (-10.0, "还没有插件", 14.0, t::MUTED),
@@ -2025,7 +2025,7 @@ fn section_title(ui: &mut egui::Ui, title: &str, hint: &str) {
     // 没有副标题时不再预留那一行高度，只保留标题到内容的固定间距（7px）。
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
     widgets::txt_in(
-        &ui.painter_at(rect),
+        &crate::widgets::clip_at(ui, rect),
         rect,
         title,
         Txt::Body,
@@ -2036,7 +2036,7 @@ fn section_title(ui: &mut egui::Ui, title: &str, hint: &str) {
         ui.add_space(1.0);
         let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
         widgets::txt_in(
-            &ui.painter_at(hr),
+            &crate::widgets::clip_at(ui, hr),
             hr,
             hint,
             Txt::Caption,
@@ -2057,7 +2057,7 @@ fn text_row(ui: &mut egui::Ui, text: &str, kind: Txt, color: Color32) -> egui::R
         Sense::hover(),
     );
     widgets::txt_in(
-        &ui.painter_at(r),
+        &crate::widgets::clip_at(ui, r),
         r,
         text,
         kind,
@@ -2076,7 +2076,14 @@ fn inline_text(ui: &mut egui::Ui, text: &str, kind: Txt, color: Color32) {
         .size()
         .x;
     let (r, _) = ui.allocate_exact_size(Vec2::new(w, kind.size() + 5.0), Sense::hover());
-    widgets::draw_text_centered_y(&ui.painter_at(r), r.left(), r.center().y, text, font, color);
+    widgets::draw_text_centered_y(
+        &crate::widgets::clip_at(ui, r),
+        r.left(),
+        r.center().y,
+        text,
+        font,
+        color,
+    );
 }
 
 /// 在指定中线 `cy` 上自绘一个 Chip（用于无法走 egui 布局的自绘标题行）。
@@ -2095,7 +2102,7 @@ fn mono_chip(ui: &mut egui::Ui, text: &str) {
     let style = mono_style(20.0);
     let w = widgets::PillStyle::width_for(ui.painter(), text, &style);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, style.height), Sense::hover());
-    widgets::PillStyle::paint(&ui.painter_at(rect), rect, text, &style);
+    widgets::PillStyle::paint(&crate::widgets::clip_at(ui, rect), rect, text, &style);
 }
 
 /// 插件页的小标签。统一走 `widgets::PillStyle`：背景、描边、文字三者用同一个 rect，
@@ -2135,7 +2142,7 @@ fn ad_badge(p: &egui::Painter, x: &mut f32, cy: f32) {
 
 fn switch(ui: &mut egui::Ui, on: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 21.0), Sense::click());
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     let bg = if on {
         t::ACCENT
     } else {
@@ -2197,7 +2204,7 @@ pub fn auth_modal(ctx: &egui::Context, model: &mut Model) {
             let head_h = 30.0;
             let (head, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), head_h), Sense::hover());
-            let hp = ui.painter_at(head);
+            let hp = crate::widgets::clip_at(ui, head);
             let tile = Rect::from_center_size(
                 Pos2::new(head.left() + 15.0, head.center().y),
                 Vec2::splat(30.0),

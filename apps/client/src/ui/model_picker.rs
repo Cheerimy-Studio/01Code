@@ -106,18 +106,14 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
             .x;
         let width = (text_w + 40.0).clamp(136.0, 220.0);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-        let p = ui.painter_at(rect);
+        let p = crate::widgets::clip_at(ui, rect);
         let hover = resp.hovered();
         p.add(Shape::rect_filled(
             rect,
             Rounding::same(15.0),
             if hover { t::HOVER } else { t::WHITE },
         ));
-        p.add(Shape::rect_stroke(
-            rect,
-            Rounding::same(15.0),
-            Stroke::new(1.0_f32, t::BORDER),
-        ));
+        widgets::stroke_rect(&p, rect, 15.0, t::BORDER);
         let color = if hover { t::ACCENT_DEEP } else { t::TEXT2 };
         let w = p
             .layout_no_wrap(label.to_string(), font.clone(), color)
@@ -187,7 +183,7 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     let open = model.model_picker_open;
     let hover = resp.hovered() || open;
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     if hover {
         p.add(Shape::rect_filled(rect, Rounding::same(9.0), t::HOVER));
     }
@@ -250,7 +246,7 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                     ui.add_space(3.0);
                     let (row, _) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
-                    let p = ui.painter_at(row);
+                    let p = crate::widgets::clip_at(ui, row);
                     let title_text = if model.settings.key_configured {
                         "言灵中转"
                     } else {
@@ -394,7 +390,7 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                                             if selected { t::ACCENT_SOFT } else { t::HOVER },
                                         ));
                                     }
-                                    let pr = ui.painter_at(r);
+                                    let pr = crate::widgets::clip_at(ui, r);
                                     if selected {
                                         pr.add(Shape::circle_filled(
                                             Pos2::new(r.left() + 4.0, r.center().y),
@@ -569,7 +565,7 @@ fn thinking_slider(ui: &mut egui::Ui, model: &mut Model) {
     // 渐变两端都走主题色系：浅琥珀 → 深琥珀，和整站配色一致
     let green = Color32::from_rgb(0xE8, 0xC2, 0x77);
     let blue = Color32::from_rgb(0xB0, 0x74, 0x16);
-    let p = ui.painter_at(rect);
+    let p = crate::widgets::clip_at(ui, rect);
     p.add(Shape::rect_filled(
         track.expand(2.0),
         Rounding::same(17.0),
