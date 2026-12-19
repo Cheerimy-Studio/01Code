@@ -228,6 +228,29 @@ pub fn forget(ws: &Path, needle: &str) -> Result<String, String> {
     Ok(format!("已删除 {removed} 条记忆"))
 }
 
+/// 测试专用：在独立数据目录（`CODING01_HOME`）里跑 async 闭包，结束后还原环境。
+///
+/// 记忆的根目录是 `config::data_dir()/memory`，而 data_dir 每次调用都读
+/// `CODING01_HOME`。并行用例里谁改了这个变量，其它模块（history / browser /
+/// skills / agent）的用例就可能把记忆写进别人的临时目录，表现为随机
+/// 「读不到刚写入的记忆」。这里整段持有跨模块测试锁，保证互不踩踏。
+#[cfg(test)]
+pub(crate) fn isolated<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    let _guard = crate::agent::test_lock();
+    let prev = std::env::var_os("CODING01_HOME");
+    let dir = std::env::temp_dir().join(format!("01code-memory-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("CODING01_HOME", &dir);
+    let out = f();
+    match prev {
+        Some(v) => std::env::set_var("CODING01_HOME", v),
+        None => std::env::remove_var("CODING01_HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,51 +285,55 @@ mod tests {
 
     #[test]
     fn append_is_deduplicated_and_readable() {
-        let _guard = crate::agent::test_lock();
-        let ws = temp_ws("append");
-        let first = append(&ws, "项目用 Rust + egui，不使用 WebView").unwrap();
-        assert!(first.contains("已记住"));
-        let again = append(&ws, "项目用 Rust + egui，不使用 WebView").unwrap();
-        assert!(again.contains("已经存在"));
-        let text = load(&ws);
-        assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 1);
-        cleanup(&ws);
+        isolated("append", || {
+            let ws = temp_ws("append");
+            let first = append(&ws, "项目用 Rust + egui，不使用 WebView").unwrap();
+            assert!(first.contains("已记住"));
+            let again = append(&ws, "项目用 Rust + egui，不使用 WebView").unwrap();
+            assert!(again.contains("已经存在"));
+            let text = load(&ws);
+            assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 1);
+            cleanup(&ws);
+        });
     }
 
     #[test]
     fn multi_line_entry_is_flattened() {
-        let _guard = crate::agent::test_lock();
-        let ws = temp_ws("flatten");
-        append(&ws, "\n- 第一条约定\n  第二条约定\n").unwrap();
-        let text = load(&ws);
-        assert!(text.contains("第一条约定 第二条约定"));
-        assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 1);
-        cleanup(&ws);
+        isolated("flatten", || {
+            let ws = temp_ws("flatten");
+            append(&ws, "\n- 第一条约定\n  第二条约定\n").unwrap();
+            let text = load(&ws);
+            assert!(text.contains("第一条约定 第二条约定"));
+            assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 1);
+            cleanup(&ws);
+        });
     }
 
     #[test]
     fn prompt_block_keeps_latest_entries() {
-        let _guard = crate::agent::test_lock();
-        let ws = temp_ws("block");
-        for i in 0..8 {
-            append(&ws, &format!("约定编号 {i}")).unwrap();
-        }
-        let block = prompt_block(&ws);
-        assert!(block.contains("约定编号 7"));
-        assert!(block.contains("项目记忆"));
-        cleanup(&ws);
+        isolated("block", || {
+            let ws = temp_ws("block");
+            for i in 0..8 {
+                append(&ws, &format!("约定编号 {i}")).unwrap();
+            }
+            let block = prompt_block(&ws);
+            assert!(block.contains("约定编号 7"));
+            assert!(block.contains("项目记忆"));
+            cleanup(&ws);
+        });
     }
 
     #[test]
     fn replace_and_forget_are_unique_checked() {
-        let _guard = crate::agent::test_lock();
-        let ws = temp_ws("replace");
-        append(&ws, "构建命令是 cargo build").unwrap();
-        assert!(replace(&ws, "cargo build", "构建命令是 cargo build --release").is_ok());
-        assert!(load(&ws).contains("--release"));
-        assert!(forget(&ws, "--release").is_ok());
-        assert!(load(&ws).contains("暂无项目记忆"));
-        cleanup(&ws);
+        isolated("replace", || {
+            let ws = temp_ws("replace");
+            append(&ws, "构建命令是 cargo build").unwrap();
+            assert!(replace(&ws, "cargo build", "构建命令是 cargo build --release").is_ok());
+            assert!(load(&ws).contains("--release"));
+            assert!(forget(&ws, "--release").is_ok());
+            assert!(load(&ws).contains("暂无项目记忆"));
+            cleanup(&ws);
+        });
     }
 
     #[test]

@@ -4662,45 +4662,48 @@ mod tests {
 
     #[test]
     fn memory_tools_write_and_read_through_dispatch() {
-        let _guard = test_lock();
-        let ws = workspace();
-        let old = crate::memory::load(&ws);
-        let out = execute_tool(
-            "save_memory",
-            &json!({"content": "集成测试：工具链使用 cargo test --locked"}).to_string(),
-            false,
-            &Arc::new(Mutex::new(BrowserManager::new())),
-        );
-        assert!(out.ok, "{}", out.detail);
-        let read = execute_tool(
-            "read_memory",
-            "{}",
-            false,
-            &Arc::new(Mutex::new(BrowserManager::new())),
-        );
-        assert!(
-            read.detail.contains("cargo test --locked"),
-            "{}",
-            read.detail
-        );
-        let forgot = execute_tool(
-            "forget_memory",
-            &json!({"match": "集成测试：工具链"}).to_string(),
-            false,
-            &Arc::new(Mutex::new(BrowserManager::new())),
-        );
-        assert!(forgot.ok, "{}", forgot.detail);
-        // 还原到测试前的状态：原本没有记忆时，连记忆文件一起删掉，避免留下空壳
-        if old.starts_with("（暂无") {
-            let _ = crate::memory::forget(&ws, "集成测试");
-            let p = crate::memory::path(&ws);
-            if std::fs::read_to_string(&p)
-                .map(|t| !t.lines().any(|l| l.starts_with("- ")))
-                .unwrap_or(false)
-            {
-                let _ = std::fs::remove_file(&p);
+        // 整段在独立数据目录里跑：否则并行的记忆/配置用例一改 CODING01_HOME，
+        // save_memory 写进去的记忆就读不到了（随机失败）。
+        crate::memory::isolated("dispatch", || {
+            let ws = workspace();
+            let old = crate::memory::load(&ws);
+            let out = execute_tool(
+                "save_memory",
+                &json!({"content": "集成测试：工具链使用 cargo test --locked"}).to_string(),
+                false,
+                &Arc::new(Mutex::new(BrowserManager::new())),
+            );
+            assert!(out.ok, "{}", out.detail);
+            let read = execute_tool(
+                "read_memory",
+                "{}",
+                false,
+                &Arc::new(Mutex::new(BrowserManager::new())),
+            );
+            assert!(
+                read.detail.contains("cargo test --locked"),
+                "{}",
+                read.detail
+            );
+            let forgot = execute_tool(
+                "forget_memory",
+                &json!({"match": "集成测试：工具链"}).to_string(),
+                false,
+                &Arc::new(Mutex::new(BrowserManager::new())),
+            );
+            assert!(forgot.ok, "{}", forgot.detail);
+            // 还原到测试前的状态：原本没有记忆时，连记忆文件一起删掉，避免留下空壳
+            if old.starts_with("（暂无") {
+                let _ = crate::memory::forget(&ws, "集成测试");
+                let p = crate::memory::path(&ws);
+                if std::fs::read_to_string(&p)
+                    .map(|t| !t.lines().any(|l| l.starts_with("- ")))
+                    .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
             }
-        }
+        });
     }
 
     /// 长命令必须在执行过程中就把输出推出来，而不是等进程退出。
