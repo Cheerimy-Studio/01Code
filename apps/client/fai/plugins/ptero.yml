@@ -1,0 +1,5 @@
+# Ptero Guest（ptero.pro MLP）插件配置
+# 端点与模型列表已内置；免费模型清单由 01Code 自动从站点拉取。
+# 如需覆盖，可取消注释：
+# endpoint: https://ptero.pro/wp-json/mlp/v1/chat-stream
+# models_url: https://ptero.pro/wp-json/mlp/v1/api-models

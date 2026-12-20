@@ -1,0 +1,10 @@
+{
+  "name": "代码审查",
+  "description": "先跑测试，检查错误处理、边界与所有权。",
+  "enabled": true,
+  "version": "1.0.0",
+  "author": "01Code",
+  "config": {},
+  "config_schema": [],
+  "builtin": true
+}

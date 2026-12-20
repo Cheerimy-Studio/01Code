@@ -1,0 +1,9 @@
+{
+  "author": "01Code",
+  "description": "多模型反代聚合前置网关（01Code 版，随包发布）：为 01Code 设计。",
+  "id": "fai",
+  "kind": "fai",
+  "name": "FreeAIControl",
+  "provider_dir": "fai",
+  "version": "1.0.0"
+}

@@ -1,0 +1,42 @@
+{
+  "author": "01Code",
+  "description": "智谱 BigModel 国内站，含 glm-4.6-flash / glm-4.5-flash 两个免费模型。",
+  "id": "zhipu",
+  "kind": "provider",
+  "name": "智谱 BigModel",
+  "provider": {
+    "auth": "bearer",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "chat_path": "/chat/completions",
+    "console_url": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+    "models": [
+      {
+        "ctx": 204800,
+        "free": true,
+        "id": "glm-4.6-flash",
+        "label": "GLM-4.6-Flash"
+      },
+      {
+        "ctx": 131072,
+        "free": true,
+        "id": "glm-4.5-flash",
+        "label": "GLM-4.5-Flash"
+      },
+      {
+        "ctx": 204800,
+        "free": false,
+        "id": "glm-4.6",
+        "label": "GLM-4.6"
+      },
+      {
+        "ctx": 131072,
+        "free": false,
+        "id": "glm-4.5-air",
+        "label": "GLM-4.5-Air"
+      }
+    ],
+    "models_path": "/models",
+    "tools": true
+  },
+  "version": "1.0.0"
+}

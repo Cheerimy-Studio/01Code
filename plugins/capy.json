@@ -1,0 +1,40 @@
+{
+  "author": "01Code",
+  "description": "Capy 免费模型通道，经 FreeAIControl 本机转发；广告模型需 ClashCore。",
+  "domain": "capy",
+  "id": "capy",
+  "kind": "provider",
+  "name": "Capy",
+  "provider": {
+    "auth": "bearer",
+    "base_url": "http://127.0.0.1:8787/v1",
+    "chat_path": "/chat/completions",
+    "console_url": "https://capy.ai",
+    "driver": "capy",
+    "models": [
+      {
+        "ads": true,
+        "ctx": 1000000,
+        "free": true,
+        "id": "deepseek/deepseek-v4.1-flash-ads",
+        "label": "DeepSeek V4.1 Flash (免费)"
+      },
+      {
+        "ads": true,
+        "ctx": 1000000,
+        "free": true,
+        "id": "glm/glm-5.3-flash-ads",
+        "label": "GLM-5.3-Flash (免费)"
+      },
+      {
+        "ctx": 1000000,
+        "free": true,
+        "id": "particle/particle-1",
+        "label": "Particle-1 (免费)"
+      }
+    ],
+    "models_path": "/models",
+    "tools": true
+  },
+  "version": "1.0.0"
+}

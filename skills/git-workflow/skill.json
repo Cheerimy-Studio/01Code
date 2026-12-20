@@ -1,0 +1,10 @@
+{
+  "name": "Git 工作流",
+  "description": "提交前检查、写清 commit、避免破坏性操作。",
+  "enabled": true,
+  "version": "1.0.0",
+  "author": "01Code",
+  "config": {},
+  "config_schema": [],
+  "builtin": true
+}

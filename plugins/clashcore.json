@@ -1,0 +1,8 @@
+{
+  "author": "01Code",
+  "description": "出口代理：一键检测本机代理并启用，兼容 VMess / VLESS / SS 等订阅格式。",
+  "id": "clashcore",
+  "kind": "clash",
+  "name": "ClashCore",
+  "version": "1.0.0"
+}

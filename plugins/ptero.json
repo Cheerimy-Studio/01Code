@@ -1,0 +1,82 @@
+{
+  "author": "01Code",
+  "description": "Ptero 免费模型渠道，经 FreeAIControl 本机转发。",
+  "domain": "ptero",
+  "id": "ptero",
+  "kind": "provider",
+  "name": "Ptero Guest",
+  "provider": {
+    "auth": "bearer",
+    "base_url": "http://127.0.0.1:8787/v1",
+    "chat_path": "/chat/completions",
+    "console_url": "https://ptero.pro/",
+    "driver": "ptero",
+    "models": [
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "sensenova-6.8-flash-lite:sensenova",
+        "label": "SenseNova 6.8 Flash Lite"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "nemotron-3.5-super-vl:nvidia",
+        "label": "Nemotron 3.5 Super VL"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "agnes-3.0-flash:agnes",
+        "label": "Agnes 3.0 Flash",
+        "vision": true
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "agnes-2.5-flash:agnes",
+        "label": "Agnes 2.5 Flash",
+        "vision": true
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "minimax-m3.1-flash:runware",
+        "label": "MiniMax M3.1 Flash"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "deepseek-v4-flash:runware",
+        "label": "DeepSeek V4 Flash"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "deepseek-v4.1-flash:minirouter",
+        "label": "DeepSeek V4.1 Flash"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "claude-haiku-5.5:runware",
+        "label": "Claude Haiku 5.5"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "tencent-hy4-flash:minirouter",
+        "label": "Tencent HY4 Flash"
+      },
+      {
+        "ctx": 0,
+        "free": true,
+        "id": "llama-4-scout-cf:cfworkers",
+        "label": "Llama 4 Scout 17B"
+      }
+    ],
+    "models_path": "/models",
+    "tools": true
+  },
+  "version": "1.0.0"
+}

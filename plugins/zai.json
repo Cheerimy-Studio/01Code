@@ -1,0 +1,56 @@
+{
+  "author": "01Code",
+  "description": "Z.ai 国际站，含 glm-4.7-flash / glm-4.5-flash / glm-4.6v-flash 三个免费模型。",
+  "domain": "z-ai",
+  "id": "zai",
+  "kind": "provider",
+  "name": "Z-AI",
+  "provider": {
+    "auth": "bearer",
+    "base_url": "https://api.z.ai/api/paas/v4",
+    "chat_path": "/chat/completions",
+    "console_url": "https://z.ai/manage-apikey/apikey-list",
+    "models": [
+      {
+        "ctx": 200000,
+        "free": true,
+        "id": "glm-4.7-flash",
+        "label": "GLM-4.7-Flash"
+      },
+      {
+        "ctx": 131072,
+        "free": true,
+        "id": "glm-4.5-flash",
+        "label": "GLM-4.5-Flash"
+      },
+      {
+        "ctx": 131072,
+        "free": true,
+        "id": "glm-4.6v-flash",
+        "label": "GLM-4.6V-Flash",
+        "vision": true
+      },
+      {
+        "ctx": 204800,
+        "free": false,
+        "id": "glm-4.6",
+        "label": "GLM-4.6"
+      },
+      {
+        "ctx": 131072,
+        "free": false,
+        "id": "glm-4.5",
+        "label": "GLM-4.5"
+      },
+      {
+        "ctx": 131072,
+        "free": false,
+        "id": "glm-4.5-air",
+        "label": "GLM-4.5-Air"
+      }
+    ],
+    "models_path": "/models",
+    "tools": true
+  },
+  "version": "1.0.0"
+}
