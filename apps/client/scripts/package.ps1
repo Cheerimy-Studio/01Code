@@ -1,4 +1,4 @@
-# Builds the Windows release package.
+﻿# Builds the Windows release package.
 #
 # The package ships the binary plus local runtime helpers only:
 #   fai/       FreeAIControl 01Code edition (Capy / Ptero gateway)

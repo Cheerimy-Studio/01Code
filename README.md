@@ -132,4 +132,25 @@ cd apps/client
 
 打包时只带程序本体与 `fai/` 运行时，运行期生成的 `data/`、`plugins/`、`skills/` 不会进入发布包；官方插件与技能由「官方市场」按需下载。Release 工作流会在 tag 上自动产出同一个 zip。
 
+### GitHub Actions 构建 Windows 11 版本
+
+不需要本机装 Rust 和 Visual Studio，让 Actions 出包后下载即可：
+
+| 工作流 | 触发 | Windows 产物 |
+| --- | --- | --- |
+| `.github/workflows/build.yml` | Actions 页手动 Run workflow | `01Code-windows-x86_64-package`（解压即用的完整 zip）+ `coding01-windows-x86_64`（单文件 exe） |
+| `.github/workflows/release.yml` | 推送 `v*` tag | Release 附件：`01Code-<版本>-windows-x86_64.zip`、`coding01-windows-x86_64.exe`、`coding01-windows-arm64.exe` |
+| `.github/workflows/check.yml` | push / PR | 不产出，只跑 fmt + test + clippy |
+
+- **Windows 11 x64**：跑在 `windows-2025` 运行器上（Windows Server 2025，内核 `10.0.26100`，与 Windows 11 24H2 同内核、同 Windows SDK）。GitHub 不提供 Windows 11 x64 桌面运行器，这个镜像产出的 `coding01.exe` 在 Windows 11 x64 上可直接运行。注意别用 `windows-2019`/`windows-2022`，那是 Windows 10 时代的工具链。
+- **Windows 11 ARM64**（骁龙 X 等）：`windows-11-arm` 是原生 Windows 11 桌面 Arm64 镜像，公有仓库免费，但属公开预览、排队较久。`build.yml` 手动运行时把 `arm64` 勾上才会构建；Release 里作为尽力而为的附加产物，失败不会挡住 x64 发布。Arm64 只发单文件 exe——`fai/FreeAIControl.exe` 是 x64，塞进 arm64 的完整包也跑不起来。
+- Runner 标签显式写成 `windows-2025` 而不是 `windows-latest`，避免镜像标签迁移时构建悄悄换到别的 Windows 版本。
+
+### 无显卡 / 远程桌面环境
+
+客户端用 egui 的 glow 渲染器，要求 OpenGL 2.0+。RDP 虚拟机、只有 Microsoft Basic Display Adapter 的机器上 OpenGL 往往只有 1.1，启动会报 `egui_glow requires opengl 2.0+`。把 Mesa3D 的软件 OpenGL 放到 `coding01.exe` 同级即可正常渲染：
+
+- 从 [mesa-dist-win](https://github.com/pal1000/mesa-dist-win/releases) 下载 `mesa3d-<版本>-release-msvc.7z`，解压出 `x64/opengl32.dll`、`x64/libgallium_wgl.dll`、`x64/dxil.dll` 三个文件，与 `coding01.exe` 放在一起。
+- 走 CPU 渲染，聊天与工具调用不受影响，只是界面滚动比真机略钝；有正常显卡驱动的机器不要放这三个 DLL。
+
 模型能力、计费与上游可用性由言灵中转及其上游决定；上游返回 `渠道暂不可用` 时客户端会原样显示错误。

@@ -5,6 +5,9 @@
   "id": "capy",
   "kind": "provider",
   "name": "Capy",
+  "requires": [
+    "fai"
+  ],
   "provider": {
     "auth": "bearer",
     "base_url": "http://127.0.0.1:8787/v1",

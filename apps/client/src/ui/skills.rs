@@ -48,6 +48,8 @@ pub struct SkillsState {
     pub market: Vec<crate::marketplace::Item>,
     pub market_busy: bool,
     pub market_rx: Option<std::sync::mpsc::Receiver<MarketMsg>>,
+    /// 进入市场页时是否已经自动拉过一次目录（失败也不重试）。
+    pub market_auto: bool,
 }
 
 pub enum MarketMsg {
@@ -78,6 +80,7 @@ impl SkillsState {
             market: Vec::new(),
             market_busy: false,
             market_rx: None,
+            market_auto: false,
         };
         skills::ensure_builtins();
         s.refresh();
@@ -125,14 +128,35 @@ impl SkillsState {
         });
     }
 
+    /// 首次进入市场页自动拉一次目录；失败不重试，交给右上角刷新按钮。
+    pub fn auto_load_market(&mut self) {
+        if self.market_auto || self.market_busy || !self.market.is_empty() {
+            return;
+        }
+        self.market_auto = true;
+        self.refresh_market();
+    }
+
     /// 下载安装官方插件/技能；同样放到后台线程，完成后刷新本地列表。
+    ///
+    /// 依赖不齐时**不发起下载**：右下角直接说明缺什么，避免用户点完等半天
+    /// 才在别处撞到「通道不可用」这种更难懂的报错。
     pub fn install_market(&mut self, index: usize) {
         if self.market_busy || index >= self.market.len() {
             return;
         }
+        let item = self.market[index].clone();
+        let missing = crate::marketplace::missing_deps(&item);
+        if !missing.is_empty() {
+            crate::ui::toast::error(format!(
+                "{} 需要先安装依赖：{}",
+                item.name,
+                missing.join("、")
+            ));
+            return;
+        }
         self.market_busy = true;
         crate::ui::toast::info("正在下载官方组件…");
-        let item = self.market[index].clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.market_rx = Some(rx);
         std::thread::spawn(move || {
@@ -810,6 +834,10 @@ pub fn show_page(ctx: &egui::Context, model: &mut Model) {
             };
             model.skills.tick_market();
             if model.skills.tab == 2 {
+                // 首次进入市场页自动拉一次目录：否则用户看到的是「尚无官方目录
+                // 缓存」，得先猜着点一次刷新才知道能不能用。失败只试一次，
+                // 之后交给右上角刷新按钮，避免断网时反复打接口。
+                model.skills.auto_load_market();
                 let total = ui.available_width();
                 let side = ((total - MARKET_MAX) * 0.5).max(PAGE_PAD);
                 egui::Frame::none()
@@ -907,16 +935,8 @@ fn header(
     } else {
         "插件中心"
     };
-    if s.tab == 2 && !s.show_create && s.selected.is_none() {
-        // 官方市场页不渲染文件夹/设置/加号按钮；刷新入口由空态内联按钮提供。
-        bar.label(
-            RichText::new(title)
-                .size(Txt::Title.size())
-                .color(t::TEXT)
-                .strong(),
-        );
-        return rect;
-    }
+    // 官方市场页与技能/插件页共用同一套顶栏：标题 + 三个页签。
+    // 差别只在右侧操作区——市场页只留刷新，没有文件夹/设置/加号。
     bar.label(
         RichText::new(title)
             .size(Txt::Title.size())
@@ -1233,14 +1253,20 @@ fn official_card(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let update = crate::marketplace::has_update(item);
-    let label = if update {
+    let missing = crate::marketplace::missing_deps(item);
+    let blocked = !missing.is_empty() && (!installed || update);
+    let label = if blocked {
+        "需依赖"
+    } else if update {
         "更新"
     } else if installed {
         "已安装"
     } else {
         "下载启用"
     };
-    let (bbg, bfg) = if installed && !update {
+    let (bbg, bfg) = if blocked {
+        (t::HOVER, t::MUTED)
+    } else if installed && !update {
         (t::GRN_CHIP_BG, t::GRN_CHIP_TX)
     } else {
         (t::ACCENT, egui::Color32::WHITE)
@@ -1257,7 +1283,20 @@ fn official_card(
     if resp.clicked() && (!installed || update) && !s.market_busy {
         s.install_market(index);
     }
-    if update {
+    if blocked {
+        // 依赖缺失时把「缺什么」写在卡片上，点按钮还会再弹一次右下角提示。
+        let hint = format!("需要先装 {}", missing.join("、"));
+        let font = Txt::Micro.font();
+        let shown = crate::widgets::ellipsize_tail(&p, &hint, &font, width - 28.0);
+        crate::widgets::draw_text_centered_y(
+            &p,
+            rect.left() + 14.0,
+            rect.bottom() - 22.0,
+            &shown,
+            font,
+            t::DEL_TX,
+        );
+    } else if update {
         crate::widgets::txt(
             &p,
             rect.left() + 14.0,
