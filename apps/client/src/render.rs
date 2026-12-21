@@ -40,11 +40,39 @@ pub fn backend() -> Backend {
             return b;
         }
     }
-    parse(
+    let configured = parse(
         crate::config::read()["render"]["backend"]
             .as_str()
             .unwrap_or(""),
-    )
+    );
+    if configured != Backend::Auto {
+        return configured;
+    }
+    // Windows 7 及更早没有 DX12，wgpu 必然起不来；直接落到 glow（OpenGL），
+    // 免得用户看到「没有可用适配器」还得自己去设环境变量。
+    if legacy_windows() {
+        return Backend::Glow;
+    }
+    Backend::Auto
+}
+
+/// 是否是 Windows 8 之前的系统。
+///
+/// `bcryptprimitives.dll` 从 Windows 8 才有，用它做能力探测比读版本号更省事，
+/// 也不会被兼容性清单（manifest）伪造的版本号骗到。非 Windows 恒为 false。
+fn legacy_windows() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        !std::path::Path::new(&root)
+            .join("System32")
+            .join("bcryptprimitives.dll")
+            .exists()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }
 
 /// 传给 `eframe::NativeOptions.renderer` 的值。
@@ -77,5 +105,16 @@ mod tests {
         assert_eq!(parse("software"), Backend::Wgpu);
         assert_eq!(parse(""), Backend::Auto);
         assert_eq!(parse("nope"), Backend::Auto);
+    }
+
+    /// 老系统必须落到 glow：wgpu 在 Windows 7 上没有 DX12 适配器。
+    #[test]
+    fn legacy_windows_prefers_glow() {
+        if legacy_windows() {
+            assert_eq!(renderer(), Renderer::Glow);
+        } else {
+            // 现代 Windows / 非 Windows：默认仍是 wgpu
+            assert_eq!(renderer(), Renderer::Wgpu);
+        }
     }
 }

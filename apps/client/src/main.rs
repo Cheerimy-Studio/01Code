@@ -942,7 +942,53 @@ fn main() -> eframe::Result<()> {
         hardware_acceleration: render::hardware_acceleration(),
         ..Default::default()
     };
-    eframe::run_native("01 编码", options, Box::new(|cc| Box::new(App::new(cc))))
+    let result = eframe::run_native("01 编码", options, Box::new(|cc| Box::new(App::new(cc))));
+    if let Err(e) = &result {
+        report_startup_failure(e);
+    }
+    result
+}
+
+/// 启动失败时给用户一个能看懂的弹窗。
+///
+/// 这是 GUI 子系统程序，stderr 没有控制台可去——渲染后端初始化失败时用户
+/// 只会看到「双击没反应」。这里把原因和三条可操作的出路直接弹出来。
+fn report_startup_failure(err: &eframe::Error) {
+    let detail = err.to_string();
+    let hint = if detail.to_ascii_lowercase().contains("opengl") {
+        "显卡驱动没有提供 OpenGL 2.0+ 上下文。\n\n\
+         可以任选一种：\n\
+         1. 更新显卡驱动后重试；\n\
+         2. 把 Mesa3D 的 opengl32.dll / libgallium_wgl.dll / dxil.dll 放到本程序同级目录（软件渲染）；\n\
+         3. 设置环境变量 C01_RENDERER=wgpu 改用 DX12 后端。"
+    } else if detail.to_ascii_lowercase().contains("wgpu")
+        || detail.to_ascii_lowercase().contains("adapter")
+    {
+        "没有找到可用的图形适配器（DX12 / WARP 都不可用）。\n\n\
+         可以任选一种：\n\
+         1. 更新显卡驱动后重试；\n\
+         2. 设置环境变量 C01_RENDERER=glow 改用 OpenGL 后端；\n\
+         3. 把 Mesa3D 的 opengl32.dll / libgallium_wgl.dll / dxil.dll 放到本程序同级目录。"
+    } else {
+        "程序启动失败。请把下面的信息反馈给开发者。"
+    };
+    let text = format!("01Code 无法启动\n\n{hint}\n\n详细信息：\n{detail}");
+    show_fatal_dialog(&text);
+}
+
+#[cfg(target_os = "windows")]
+fn show_fatal_dialog(text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let body: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "01Code".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(0, body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_fatal_dialog(text: &str) {
+    eprintln!("{text}");
 }
 
 fn seed_all() {

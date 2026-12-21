@@ -21,6 +21,11 @@ const GITEE_API: &str = "https://gitee.com/api/v5";
 const GITEE_RAW: &str = "https://gitee.com";
 const UA: &str = "01Code-market";
 
+/// 社区投稿入口：仓库的 Issue 表单。审核通过后由 `community-submission`
+/// 工作流自动合并，清单里的 `author` 保留原作者。
+pub const SUBMIT_URL: &str =
+    "https://github.com/Cheerimy-Studio/01Code/issues/new?template=plugin-submission.yml";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Plugin,
@@ -336,6 +341,35 @@ pub fn missing_deps(item: &Item) -> Vec<String> {
     out
 }
 
+/// 依赖解析：能顺手补装的依赖（按目录顺序，去重）+ 补不了的缺失项。
+///
+/// 「补不了」指依赖不在官方目录里（例如 `fai/FreeAIControl.exe` 这种随包文件
+/// 缺失），只能提示用户自己处理；能补的则先装依赖再装本体，省掉用户手动
+/// 一个个点、也避免装到一半才发现缺东西。
+pub fn resolve_deps(item: &Item, catalog: &[Item]) -> (Vec<Item>, Vec<String>) {
+    let mut install: Vec<Item> = Vec::new();
+    let mut blocked: Vec<String> = Vec::new();
+    for id in &item.requires {
+        if plugin_installed(id) {
+            continue;
+        }
+        match catalog
+            .iter()
+            .find(|c| c.kind == Kind::Plugin && &c.id == id)
+        {
+            Some(dep) if !install.iter().any(|d| d.id == dep.id) => install.push(dep.clone()),
+            Some(_) => {}
+            None => blocked.push(dep_name(id)),
+        }
+    }
+    for path in &item.requires_files {
+        if !crate::config::app_dir().join(path).is_file() {
+            blocked.push(path.clone());
+        }
+    }
+    (install, blocked)
+}
+
 /// 卡片按钮的四种状态。抽成纯函数，UI 只负责画，逻辑可单测。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -349,10 +383,12 @@ pub enum Action {
     Blocked,
 }
 
-pub fn action(item: &Item) -> Action {
+pub fn action(item: &Item, catalog: &[Item]) -> Action {
     let installed = installed(item);
     let update = has_update(item);
-    if !missing_deps(item).is_empty() && (!installed || update) {
+    // 目录里能补装的依赖不算「拦路」——点下去会自动先装依赖。
+    let (_, blocked) = resolve_deps(item, catalog);
+    if !blocked.is_empty() && (!installed || update) {
         Action::Blocked
     } else if update {
         Action::Update
@@ -539,7 +575,7 @@ mod tests {
         assert_eq!(missing.len(), 2);
         assert!(missing.iter().any(|m| m == "no/such/file.bin"));
         assert!(install(&item).is_err(), "依赖缺失时必须拒绝安装");
-        assert_eq!(action(&item), Action::Blocked);
+        assert_eq!(action(&item, &[]), Action::Blocked);
     }
 
     /// 依赖齐全的组件不该被拦；没有依赖声明的更不该。
@@ -556,7 +592,52 @@ mod tests {
             requires_files: Vec::new(),
         };
         assert!(missing_deps(&item).is_empty());
-        assert_eq!(action(&item), Action::Install);
+        assert_eq!(action(&item, &[]), Action::Install);
+    }
+
+    /// 目录里有的依赖要能被自动补装；目录里没有的才算拦路。
+    #[test]
+    fn resolve_deps_installs_known_and_blocks_unknown() {
+        let dep = Item {
+            kind: Kind::Plugin,
+            id: "unit-dep-known".into(),
+            name: "Known".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            files: Vec::new(),
+            requires: Vec::new(),
+            requires_files: Vec::new(),
+        };
+        let item = Item {
+            kind: Kind::Plugin,
+            id: "unit-needs-two".into(),
+            name: "Needs".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            files: Vec::new(),
+            requires: vec!["unit-dep-known".into(), "unit-dep-absent".into()],
+            requires_files: Vec::new(),
+        };
+        let (install, blocked) = resolve_deps(&item, std::slice::from_ref(&dep));
+        assert_eq!(install.len(), 1);
+        assert_eq!(install[0].id, "unit-dep-known");
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0], "unit-dep-absent");
+        // 还有补不了的依赖 → 仍然拦路
+        assert_eq!(action(&item, std::slice::from_ref(&dep)), Action::Blocked);
+
+        // 只依赖目录里有的插件时不该拦路：点下去会自动先装依赖。
+        let only_known = Item {
+            requires: vec!["unit-dep-known".into()],
+            ..item.clone()
+        };
+        let (install, blocked) = resolve_deps(&only_known, std::slice::from_ref(&dep));
+        assert_eq!(install.len(), 1);
+        assert!(blocked.is_empty());
+        assert_eq!(
+            action(&only_known, std::slice::from_ref(&dep)),
+            Action::Install
+        );
     }
 
     /// 真机联调：从官方目录下载并安装一个插件，确认下载链路真的通。

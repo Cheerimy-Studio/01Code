@@ -139,27 +139,41 @@ impl SkillsState {
 
     /// 下载安装官方插件/技能；同样放到后台线程，完成后刷新本地列表。
     ///
-    /// 依赖不齐时**不发起下载**：右下角直接说明缺什么，避免用户点完等半天
-    /// 才在别处撞到「通道不可用」这种更难懂的报错。
+    /// 依赖处理分两种：目录里有的依赖**先自动补装**再装本体（省掉用户一个个
+    /// 点）；补不了的（例如随包文件缺失）直接拒绝并在右下角说明缺什么。
     pub fn install_market(&mut self, index: usize) {
         if self.market_busy || index >= self.market.len() {
             return;
         }
         let item = self.market[index].clone();
-        let missing = crate::marketplace::missing_deps(&item);
-        if !missing.is_empty() {
+        let (deps, blocked) = crate::marketplace::resolve_deps(&item, &self.market);
+        if !blocked.is_empty() {
             crate::ui::toast::error(format!(
                 "{} 需要先安装依赖：{}",
                 item.name,
-                missing.join("、")
+                blocked.join("、")
             ));
             return;
         }
         self.market_busy = true;
-        crate::ui::toast::info("正在下载官方组件…");
+        if deps.is_empty() {
+            crate::ui::toast::info("正在下载官方组件…");
+        } else {
+            let names: Vec<&str> = deps.iter().map(|d| d.name.as_str()).collect();
+            crate::ui::toast::info(format!("先安装依赖：{}", names.join("、")));
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         self.market_rx = Some(rx);
         std::thread::spawn(move || {
+            for dep in &deps {
+                if let Err(e) = crate::marketplace::install(dep) {
+                    let _ = tx.send(MarketMsg::Failed(format!(
+                        "依赖 {} 安装失败：{e}",
+                        dep.name
+                    )));
+                    return;
+                }
+            }
             let msg = match crate::marketplace::install(&item) {
                 Ok(()) => MarketMsg::Installed,
                 Err(e) => MarketMsg::Failed(e),
@@ -1128,19 +1142,121 @@ fn official_market(ui: &mut egui::Ui, s: &mut SkillsState) {
         return;
     }
 
-    section_header(ui, "官方发布", s.market.len());
+    // 插件与技能分开列：两者用途不同（一个真正发请求、一个只注入提示词），
+    // 混在一张网格里只能靠小标签区分，找东西很费眼。
+    let plugins: Vec<usize> = s
+        .market
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.kind == crate::marketplace::Kind::Plugin)
+        .map(|(n, _)| n)
+        .collect();
+    let skills: Vec<usize> = s
+        .market
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.kind == crate::marketplace::Kind::Skill)
+        .map(|(n, _)| n)
+        .collect();
+
+    market_section(ui, s, "插件", &plugins);
+    if !plugins.is_empty() && !skills.is_empty() {
+        ui.add_space(20.0);
+    }
+    market_section(ui, s, "技能", &skills);
+    ui.add_space(18.0);
+    community_entry(ui);
+}
+
+/// 一组官方组件（插件或技能）的网格。
+fn market_section(ui: &mut egui::Ui, s: &mut SkillsState, title: &str, indices: &[usize]) {
+    if indices.is_empty() {
+        return;
+    }
+    section_header(ui, title, indices.len());
     ui.add_space(10.0);
     let (cols, card_w) = grid_metrics(ui.available_width());
-    let items = s.market.clone();
-    for chunk in items.chunks(cols) {
+    // 目录单独克隆一份：卡片既要读目录判依赖，又要可变借用状态。
+    let catalog = s.market.clone();
+    for chunk in indices.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_GAP;
-            for item in chunk {
-                let index = items.iter().position(|x| x.id == item.id).unwrap_or(0);
-                official_card(ui, item, card_w, s, index);
+            for &idx in chunk {
+                let item = s.market[idx].clone();
+                official_card(ui, &item, card_w, s, idx, &catalog);
             }
         });
         ui.add_space(CARD_GAP);
+    }
+}
+
+/// 社区投稿入口：跳到仓库的 Issue 表单，审核通过后由 Action 自动合并。
+fn community_entry(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::hover());
+    let p = crate::widgets::clip_at(ui, rect);
+    p.add(Shape::rect_filled(rect, Rounding::same(12.0), t::WHITE));
+    crate::widgets::stroke_rect(&p, rect, 12.0, t::BORDER);
+
+    let icon_r = Rect::from_center_size(
+        Pos2::new(rect.left() + 30.0, rect.center().y),
+        Vec2::splat(28.0),
+    );
+    p.add(Shape::rect_filled(
+        icon_r,
+        Rounding::same(8.0),
+        t::SKY_CHIP_BG,
+    ));
+    icons::sparkle(
+        &crate::widgets::clip_at(ui, icon_r),
+        icon_r.center(),
+        15.0,
+        t::SKY,
+    );
+
+    crate::widgets::txt(
+        &p,
+        icon_r.right() + 12.0,
+        rect.center().y - 8.0,
+        "社区投稿",
+        Txt::Label,
+        t::TEXT,
+    );
+    let font = Txt::Micro.font();
+    let hint = "按模板提交 Issue，管理员审核通过后自动合并，保留原作者";
+    let shown = crate::widgets::ellipsize_tail(&p, hint, &font, rect.width() - 220.0);
+    crate::widgets::draw_text_centered_y(
+        &p,
+        icon_r.right() + 12.0,
+        rect.center().y + 10.0,
+        &shown,
+        font,
+        t::FAINT,
+    );
+
+    let btn = Rect::from_min_max(
+        Pos2::new(rect.right() - 108.0, rect.center().y - 13.0),
+        Pos2::new(rect.right() - 12.0, rect.center().y + 13.0),
+    );
+    let resp = ui
+        .interact(btn, ui.id().with("community-submit"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = resp.hovered();
+    p.add(Shape::rect_filled(
+        btn,
+        Rounding::same(8.0),
+        if hovered { t::HOVER } else { t::WHITE },
+    ));
+    crate::widgets::stroke_rect_w(&p, btn, 8.0, 1.0, t::BORDER);
+    crate::widgets::text_in_rect(
+        &p,
+        btn,
+        "去投稿",
+        Txt::Caption.font(),
+        t::TEXT2,
+        crate::widgets::TextAlign::Center,
+    );
+    if resp.clicked() {
+        let _ = open::that(crate::marketplace::SUBMIT_URL);
     }
 }
 
@@ -1215,6 +1331,7 @@ fn official_card(
     width: f32,
     s: &mut SkillsState,
     index: usize,
+    catalog: &[crate::marketplace::Item],
 ) {
     let installed = crate::marketplace::installed(item);
     let h = 118.0;
@@ -1279,8 +1396,8 @@ fn official_card(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let update = crate::marketplace::has_update(item);
-    let missing = crate::marketplace::missing_deps(item);
-    let act = crate::marketplace::action(item);
+    let (_, blocked_deps) = crate::marketplace::resolve_deps(item, catalog);
+    let act = crate::marketplace::action(item, catalog);
     let blocked = act == crate::marketplace::Action::Blocked;
     let label = match act {
         crate::marketplace::Action::Blocked => "需依赖",
@@ -1294,20 +1411,21 @@ fn official_card(
         _ => (t::ACCENT, egui::Color32::WHITE),
     };
     p.add(Shape::rect_filled(btn, Rounding::same(8.0), bbg));
-    crate::widgets::txt(
+    // 文字在按钮里上下左右居中：按实际字宽算，不用固定偏移。
+    crate::widgets::text_in_rect(
         &p,
-        btn.center().x - 28.0,
-        btn.center().y,
+        btn,
         label,
-        Txt::Caption,
+        Txt::Caption.font(),
         bfg,
+        crate::widgets::TextAlign::Center,
     );
     if resp.clicked() && (!installed || update) && !s.market_busy {
         s.install_market(index);
     }
     if blocked {
         // 依赖缺失时把「缺什么」写在卡片上，点按钮还会再弹一次右下角提示。
-        let hint = format!("需要先装 {}", missing.join("、"));
+        let hint = format!("需要先装 {}", blocked_deps.join("、"));
         let font = Txt::Micro.font();
         let shown = crate::widgets::ellipsize_tail(&p, &hint, &font, width - 28.0);
         crate::widgets::draw_text_centered_y(
