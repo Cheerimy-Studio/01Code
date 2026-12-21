@@ -168,16 +168,36 @@ impl SkillsState {
         });
     }
 
+    /// 每帧轮询后台结果。
+    ///
+    /// 关键：**只有真的收到消息（或后台线程已断开）才清掉接收端**。原来这里
+    /// 轮询一次就无条件 `market_rx = None`，而网络请求要几百毫秒到几秒，
+    /// 下一帧必然还没结果——结果被丢掉，界面永远停在「尚无官方目录缓存」。
     pub fn tick_market(&mut self) {
         let Some(rx) = self.market_rx.as_ref() else {
             return;
         };
         let mut msgs = Vec::new();
-        while let Ok(m) = rx.try_recv() {
-            msgs.push(m);
+        let mut closed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(m) => msgs.push(m),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        if msgs.is_empty() && !closed {
+            // 还在跑：保留接收端，下一帧继续看。
+            return;
         }
         self.market_rx = None;
         self.market_busy = false;
+        if msgs.is_empty() && closed {
+            crate::ui::toast::error("官方市场请求中断，请重试");
+        }
         for msg in msgs {
             match msg {
                 MarketMsg::Listed(list) => {
@@ -838,6 +858,12 @@ pub fn show_page(ctx: &egui::Context, model: &mut Model) {
                 // 缓存」，得先猜着点一次刷新才知道能不能用。失败只试一次，
                 // 之后交给右上角刷新按钮，避免断网时反复打接口。
                 model.skills.auto_load_market();
+                // 后台请求期间持续重绘：egui 空闲时不重绘，否则结果回来了
+                // 也要等用户动一下鼠标才显示。
+                if model.skills.market_busy {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(120));
+                }
                 let total = ui.available_width();
                 let side = ((total - MARKET_MAX) * 0.5).max(PAGE_PAD);
                 egui::Frame::none()
@@ -1254,22 +1280,18 @@ fn official_card(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let update = crate::marketplace::has_update(item);
     let missing = crate::marketplace::missing_deps(item);
-    let blocked = !missing.is_empty() && (!installed || update);
-    let label = if blocked {
-        "需依赖"
-    } else if update {
-        "更新"
-    } else if installed {
-        "已安装"
-    } else {
-        "下载启用"
+    let act = crate::marketplace::action(item);
+    let blocked = act == crate::marketplace::Action::Blocked;
+    let label = match act {
+        crate::marketplace::Action::Blocked => "需依赖",
+        crate::marketplace::Action::Update => "更新",
+        crate::marketplace::Action::Installed => "已安装",
+        crate::marketplace::Action::Install => "下载启用",
     };
-    let (bbg, bfg) = if blocked {
-        (t::HOVER, t::MUTED)
-    } else if installed && !update {
-        (t::GRN_CHIP_BG, t::GRN_CHIP_TX)
-    } else {
-        (t::ACCENT, egui::Color32::WHITE)
+    let (bbg, bfg) = match act {
+        crate::marketplace::Action::Blocked => (t::HOVER, t::MUTED),
+        crate::marketplace::Action::Installed => (t::GRN_CHIP_BG, t::GRN_CHIP_TX),
+        _ => (t::ACCENT, egui::Color32::WHITE),
     };
     p.add(Shape::rect_filled(btn, Rounding::same(8.0), bbg));
     crate::widgets::txt(

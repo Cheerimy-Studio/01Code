@@ -212,7 +212,10 @@ fn skill_item(channel: crate::updater::Channel, entry: &Value) -> Option<Item> {
         description,
         version,
         files,
-        requires: meta.as_ref().map(|v| str_list(&v["requires"])).unwrap_or_default(),
+        requires: meta
+            .as_ref()
+            .map(|v| str_list(&v["requires"]))
+            .unwrap_or_default(),
         requires_files: meta
             .as_ref()
             .map(|v| str_list(&v["requires_files"]))
@@ -333,6 +336,33 @@ pub fn missing_deps(item: &Item) -> Vec<String> {
     out
 }
 
+/// 卡片按钮的四种状态。抽成纯函数，UI 只负责画，逻辑可单测。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// 可下载启用
+    Install,
+    /// 有新版本可更新
+    Update,
+    /// 已安装且最新
+    Installed,
+    /// 依赖不齐，先装依赖
+    Blocked,
+}
+
+pub fn action(item: &Item) -> Action {
+    let installed = installed(item);
+    let update = has_update(item);
+    if !missing_deps(item).is_empty() && (!installed || update) {
+        Action::Blocked
+    } else if update {
+        Action::Update
+    } else if installed {
+        Action::Installed
+    } else {
+        Action::Install
+    }
+}
+
 /// 下载并无损安装：插件先写临时文件再替换并保留旧版本备份；技能先在临时目录
 /// 完整写入后整体换入，避免中途失败留下半套文件。
 ///
@@ -412,7 +442,10 @@ mod tests {
     #[test]
     #[ignore]
     fn live_catalog() {
-        for channel in [crate::updater::Channel::Global, crate::updater::Channel::China] {
+        for channel in [
+            crate::updater::Channel::Global,
+            crate::updater::Channel::China,
+        ] {
             let list = catalog_for(channel).expect("应能读取官方目录");
             eprintln!("{}: official items: {}", channel.as_str(), list.len());
             assert!(list.iter().any(|i| i.kind == Kind::Plugin));
@@ -506,5 +539,44 @@ mod tests {
         assert_eq!(missing.len(), 2);
         assert!(missing.iter().any(|m| m == "no/such/file.bin"));
         assert!(install(&item).is_err(), "依赖缺失时必须拒绝安装");
+        assert_eq!(action(&item), Action::Blocked);
+    }
+
+    /// 依赖齐全的组件不该被拦；没有依赖声明的更不该。
+    #[test]
+    fn action_is_install_when_dependencies_are_satisfied() {
+        let item = Item {
+            kind: Kind::Plugin,
+            id: "unit-test-free".into(),
+            name: "Free".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            files: Vec::new(),
+            requires: Vec::new(),
+            requires_files: Vec::new(),
+        };
+        assert!(missing_deps(&item).is_empty());
+        assert_eq!(action(&item), Action::Install);
+    }
+
+    /// 真机联调：从官方目录下载并安装一个插件，确认下载链路真的通。
+    /// 会写进测试可执行文件同级的 `plugins/`，结束后清理。
+    #[test]
+    #[ignore]
+    fn live_install_plugin() {
+        let list = catalog().expect("应能读取官方目录");
+        let item = list
+            .iter()
+            .find(|i| i.kind == Kind::Plugin && i.id == "fai")
+            .expect("官方目录里应有 fai 插件");
+        let target = crate::plugins::dir().join("fai.json");
+        let _ = std::fs::remove_file(&target);
+        install(item).expect("应能安装 fai 插件");
+        let text = std::fs::read_to_string(&target).expect("安装后应存在 fai.json");
+        let v: Value = serde_json::from_str(&text).expect("装出来的清单应是合法 JSON");
+        assert_eq!(v["id"].as_str(), Some("fai"));
+        assert_eq!(v["name"].as_str(), Some("FreeAIControl"));
+        eprintln!("installed fai.json ({} bytes)", text.len());
+        let _ = std::fs::remove_file(&target);
     }
 }
