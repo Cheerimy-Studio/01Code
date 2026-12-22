@@ -75,9 +75,23 @@ jobs:
         with:
           workspaces: apps/client
           key: win7
+      - name: Locate windows import lib
+        id: winlib
+        shell: pwsh
+        run: |
+          # windows 0.48 的 build script 会发 -lwindows.0.48.5，但对应的 import lib
+          # 目录没有进链接搜索路径（cargo 对这类纯 lib 包不发 -L），链接阶段报
+          # LNK1181: cannot open input file 'windows.0.48.5.lib'。这里手动找出来补上。
+          $dir = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\windows_x86_64_msvc-0.48.5\lib" -Directory -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $dir) { throw "找不到 windows_x86_64_msvc-0.48.5 的 lib 目录" }
+          Write-Output "lib dir: $($dir.FullName)"
+          "path=$($dir.FullName -replace '\\','/')" >> $env:GITHUB_OUTPUT
       - name: Build for Windows 7
         # 仓库根的 rust-toolchain.toml 钉的是 stable，会盖掉 action 装的 nightly，
         # 所以这里必须显式 `+nightly`，否则 -Z build-std 直接被拒。
+        env:
+          RUSTFLAGS: -L native=${{ steps.winlib.outputs.path }}
         run: cargo +nightly build --release --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
       - name: Verify no Windows 8+ dependency
         shell: pwsh
