@@ -92,6 +92,10 @@ jobs:
           path: apps/client/target/x86_64-win7-windows-msvc/release/coding01.exe
           if-no-files-found: error
 
+  # Windows 11 ARM64：windows-11-arm 是原生 Windows 11 桌面（Arm64）运行器，
+  # 公有仓库免费。只产出单文件 exe——fai/FreeAIControl.exe 是 x64，
+  # 拼不出能跑的 arm64 完整包，所以这里不做发布包。
+  build-windows-arm64:
     name: build (coding01-windows-arm64)
     if: inputs.arm64
     runs-on: windows-11-arm
