@@ -1,11 +1,25 @@
 name: Build client
 on:
   workflow_dispatch:
+    inputs:
+      arm64:
+        description: 同时构建 Windows 11 ARM64 版本（windows-11-arm 运行器）
+        type: boolean
+        default: false
+      win7:
+        description: 同时构建 Windows 7 遗留版（nightly + build-std，较慢）
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  # Windows 11 x64：windows-2025 是 Windows Server 2025（10.0.26100），与
+  # Windows 11 24H2 同一内核与同一 Windows SDK；产出的 exe 可直接在
+  # Windows 11 x64 上运行。GitHub 没有 Windows 11 x64 桌面运行器，
+  # 这是最接近 x64 目标的镜像。
   build:
-    runs-on: windows-latest
+    name: build (coding01-windows-x86_64)
+    runs-on: windows-2025
     defaults:
       run:
         working-directory: apps/client
@@ -19,9 +33,17 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo build --locked --release
+      # 静态 CRT 的回归闸门：MSVC 默认动态链接，产物会 import VCRUNTIME140.dll，
+      # 干净系统双击就报「找不到 VCRUNTIME140.dll」。见 apps/client/.cargo/config.toml。
+      - name: Verify no VC++ runtime dependency
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("target/release/coding01.exe")
+          $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($text.Contains("VCRUNTIME140.dll")) { throw "exe still imports VCRUNTIME140.dll" }
       - uses: actions/upload-artifact@v4
         with:
-          name: coding01-windows
+          name: coding01-windows-x86_64
           path: apps/client/target/release/coding01.exe
           if-no-files-found: error
       # 完整发布包（含 fai/；官方插件/技能从 GitHub 仓库按需下载），仅 Windows 打包
@@ -32,4 +54,59 @@ jobs:
         with:
           name: 01Code-windows-x86_64-package
           path: apps/client/dist/*.zip
+          if-no-files-found: error
+
+  # Windows 7 遗留版：tier 3 目标 + nightly `-Z build-std`（没有预编译 std）。
+  # 静态 CRT 去掉 UCRT 依赖，构建后扫导入表确认没有 Win8+ 的 DLL。
+  # 只出单文件 exe：fai/FreeAIControl.exe 是 x64 现代构建，Win7 上未必能跑。
+  build-windows7:
+    name: build (coding01-windows7-x86_64)
+    if: inputs.win7
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client
+          key: win7
+      - name: Build for Windows 7
+        run: cargo build --release --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
+      - name: Verify no Windows 8+ dependency
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-win7-windows-msvc/release/coding01.exe"
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          # Win8+ 才有的模块，出现任何一个就说明这个包在 Win7 上加载不起来
+          foreach ($dll in @("bcryptprimitives.dll", "api-ms-win-core-synch-l1-2-0.dll", "VCRUNTIME140.dll", "api-ms-win-crt-")) {
+            if ($text.Contains($dll)) { throw "Win7 包仍依赖 $dll" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coding01-windows7-x86_64
+          path: apps/client/target/x86_64-win7-windows-msvc/release/coding01.exe
+          if-no-files-found: error
+
+    name: build (coding01-windows-arm64)
+    if: inputs.arm64
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coding01-windows-arm64
+          path: apps/client/target/release/coding01.exe
           if-no-files-found: error

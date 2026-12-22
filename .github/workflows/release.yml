@@ -6,7 +6,9 @@ permissions:
   contents: read
 jobs:
   binaries:
-    runs-on: windows-latest
+    # windows-2025 = Windows Server 2025（10.0.26100），与 Windows 11 24H2
+    # 同内核同 SDK，产出的 x64 exe 在 Windows 11 上可直接运行。
+    runs-on: windows-2025
     defaults:
       run:
         working-directory: apps/client
@@ -35,11 +37,11 @@ jobs:
           name: coding01-windows-x86_64.exe
           path: apps/client/coding01-windows-x86_64.exe
           if-no-files-found: error
-  # 完整发布包：exe + fai/ + 预置 plugins/ 与 skills/，用户解压即用。
-  # 与上面的单文件二进制并行产出，一起挂到同一个 Release 上。
-  package-windows:
-    needs: binaries
-    runs-on: windows-latest
+  # Windows 11 ARM64（windows-11-arm，原生 Windows 11 桌面镜像）。
+  # 尽力而为：失败不阻塞 x64 发布，某次 runner 镜像调整不会拖住版本。
+  binaries-windows-arm64:
+    continue-on-error: true
+    runs-on: windows-11-arm
     defaults:
       run:
         working-directory: apps/client
@@ -49,7 +51,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/client
-      - name: Build package with built-in plugins and skills
+      - run: cargo build --locked --release
+      - name: Prepare arm64 asset
+        shell: pwsh
+        run: Copy-Item "target/release/coding01.exe" "coding01-windows-arm64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coding01-windows-arm64.exe
+          path: apps/client/coding01-windows-arm64.exe
+          if-no-files-found: error
+  # 完整发布包：exe + fai/，用户解压即用；官方插件/技能在客户端「官方市场」按需下载。
+  # 与上面的单文件二进制并行产出，一起挂到同一个 Release 上。
+  package-windows:
+    needs: binaries
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: apps/client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/client
+      - name: Build package with local runtime helpers
         shell: pwsh
         run: ./scripts/package.ps1
       - name: Verify package contents
@@ -68,8 +93,10 @@ jobs:
   release:
     # 必须等 package-windows：完整发布包（zip）与单文件二进制一起挂到 Release。
     # 只等 binaries 会让 release 先于 zip 产出，导致 Release 里只有裸二进制。
-    needs: [binaries, package-windows]
-    runs-on: windows-latest
+    # arm64 是尽力而为的附加产物，失败（continue-on-error）不挡发布。
+    needs: [binaries, package-windows, binaries-windows-arm64]
+    if: always() && needs.binaries.result == 'success' && needs.package-windows.result == 'success'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
