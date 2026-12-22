@@ -104,7 +104,11 @@ jobs:
       - name: Build for Windows 7
         # 仓库根的 rust-toolchain.toml 钉的是 stable，会盖掉 action 装的 nightly，
         # 所以这里必须显式 `+nightly`，否则 -Z build-std 直接被拒。
+        #
+        # 链接器必须显式指到 msys2 的 MINGW64 gcc：runner 上还装了别的 mingw
+        # （UCRT 版），PATH 顺序一变就会链到 UCRT，产物又变成 api-ms-win-crt-*。
         env:
+          CARGO_TARGET_X86_64_WIN7_WINDOWS_GNU_LINKER: C:\msys64\mingw64\bin\x86_64-w64-mingw32-gcc.exe
           RUSTFLAGS: -L native=${{ steps.winlib.outputs.path }}
         run: cargo +nightly build --release --target x86_64-win7-windows-gnu -Z build-std=std,panic_abort
       - name: Verify no Windows 8+ dependency
