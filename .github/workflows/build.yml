@@ -101,14 +101,28 @@ jobs:
           if (-not $hit) { throw "找不到 libwindows.0.48.5.a" }
           Write-Output "lib: $($hit.FullName)"
           "path=$($hit.Directory.FullName -replace '\\','/')" >> $env:GITHUB_OUTPUT
+      - name: Locate mingw64 linker
+        id: mingw
+        shell: pwsh
+        run: |
+          # setup-msys2 把 MSYS2 解到临时目录（不是 C:\msys64），而且 runner 上
+          # 还预装了别的 mingw（UCRT 版）。这里按路径特征找出 MINGW64 那个，
+          # 否则链出来的产物会依赖 api-ms-win-crt-*（Win7 上要额外打补丁）。
+          $roots = @($env:RUNNER_TEMP, "C:\msys64") | Where-Object { $_ -and (Test-Path $_) }
+          $gcc = $null
+          foreach ($r in $roots) {
+            $gcc = Get-ChildItem -Path $r -Recurse -Filter "x86_64-w64-mingw32-gcc.exe" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\mingw64\\bin\\' } | Select-Object -First 1
+            if ($gcc) { break }
+          }
+          if (-not $gcc) { throw "找不到 MINGW64 的 x86_64-w64-mingw32-gcc.exe" }
+          Write-Output "gcc: $($gcc.FullName)"
+          "path=$($gcc.FullName)" >> $env:GITHUB_OUTPUT
       - name: Build for Windows 7
         # 仓库根的 rust-toolchain.toml 钉的是 stable，会盖掉 action 装的 nightly，
         # 所以这里必须显式 `+nightly`，否则 -Z build-std 直接被拒。
-        #
-        # 链接器必须显式指到 msys2 的 MINGW64 gcc：runner 上还装了别的 mingw
-        # （UCRT 版），PATH 顺序一变就会链到 UCRT，产物又变成 api-ms-win-crt-*。
         env:
-          CARGO_TARGET_X86_64_WIN7_WINDOWS_GNU_LINKER: C:\msys64\mingw64\bin\x86_64-w64-mingw32-gcc.exe
+          CARGO_TARGET_X86_64_WIN7_WINDOWS_GNU_LINKER: ${{ steps.mingw.outputs.path }}
           RUSTFLAGS: -L native=${{ steps.winlib.outputs.path }}
         run: cargo +nightly build --release --target x86_64-win7-windows-gnu -Z build-std=std,panic_abort
       - name: Verify no Windows 8+ dependency
