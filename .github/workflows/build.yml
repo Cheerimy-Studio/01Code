@@ -64,7 +64,8 @@ jobs:
   # 再配 MINGW64（msvcrt）而不是 UCRT64：msvcrt.dll 从 XP 就有，UCRT 才是 Win7
   # 需要额外打补丁的那个。
   #
-  # 只出单文件 exe：fai/FreeAIControl.exe 是 x64 现代构建，Win7 上未必能跑。
+  # 只出单文件 exe 和精简包：fai/FreeAIControl.exe 是 UCRT + bcryptprimitives
+  # 的现代构建，Win7 上跑不起来，包里不带 Mesa3D——软件 OpenGL 单独出补丁包。
   build-windows7:
     name: build (coding01-windows7-x86_64)
     if: inputs.win7
@@ -151,6 +152,16 @@ jobs:
         with:
           name: coding01-windows7-x86_64
           path: apps/client/target/x86_64-win7-windows-gnu/release/coding01.exe
+          if-no-files-found: error
+      # 精简发布包：exe + fai/ + 文档，不带 Mesa3D。
+      # 软件 OpenGL 走单独的补丁包，用户按需把三个 DLL 复制到程序目录。
+      - name: Package the Win7 release zip
+        shell: pwsh
+        run: ./scripts/package.ps1 -SkipBuild -Win7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 01Code-windows7-x86_64-package
+          path: apps/client/dist/*.zip
           if-no-files-found: error
 
   # Windows 11 ARM64：windows-11-arm 是原生 Windows 11 桌面（Arm64）运行器，
