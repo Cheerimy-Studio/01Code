@@ -57,7 +57,13 @@ jobs:
           if-no-files-found: error
 
   # Windows 7 遗留版：tier 3 目标 + nightly `-Z build-std`（没有预编译 std）。
-  # 静态 CRT 去掉 UCRT 依赖，构建后扫导入表确认没有 Win8+ 的 DLL。
+  #
+  # 为什么用 gnu 而不是 msvc：`windows` crate 的合并 import lib 把整套 Windows API
+  # 都塞进去了，MSVC 的 link.exe 会保留这些条目，产物照样 import
+  # bcryptprimitives.dll（Win8+）；GNU ld 只拉实际用到的符号，导入表是干净的。
+  # 再配 MINGW64（msvcrt）而不是 UCRT64：msvcrt.dll 从 XP 就有，UCRT 才是 Win7
+  # 需要额外打补丁的那个。
+  #
   # 只出单文件 exe：fai/FreeAIControl.exe 是 x64 现代构建，Win7 上未必能跑。
   build-windows7:
     name: build (coding01-windows7-x86_64)
@@ -71,22 +77,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/client
-          key: win7
+          key: win7-gnu
       - name: Fetch dependencies for the Win7 target
-        run: cargo +nightly fetch --target x86_64-win7-windows-msvc
+        run: cargo +nightly fetch --target x86_64-win7-windows-gnu
       - name: Locate windows import lib
         id: winlib
         shell: pwsh
         run: |
           # windows 0.48 的 build script 会发 -lwindows.0.48.5，但对应的 import lib
           # 目录没有进链接搜索路径（cargo 对这类纯 lib 包不发 -L），链接阶段报
-          # LNK1181: cannot open input file 'windows.0.48.5.lib'。这里按文件名找出来补上。
-          $hit = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter "windows.0.48.5.lib" -ErrorAction SilentlyContinue |
+          # cannot find -lwindows.0.48.5。这里按文件名找出来补上。
+          $hit = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter "libwindows.0.48.5.a" -ErrorAction SilentlyContinue |
             Select-Object -First 1
-          if (-not $hit) { throw "找不到 windows.0.48.5.lib" }
+          if (-not $hit) { throw "找不到 libwindows.0.48.5.a" }
           Write-Output "lib: $($hit.FullName)"
           "path=$($hit.Directory.FullName -replace '\\','/')" >> $env:GITHUB_OUTPUT
       - name: Build for Windows 7
@@ -94,20 +106,33 @@ jobs:
         # 所以这里必须显式 `+nightly`，否则 -Z build-std 直接被拒。
         env:
           RUSTFLAGS: -L native=${{ steps.winlib.outputs.path }}
-        run: cargo +nightly build --release --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
+        run: cargo +nightly build --release --target x86_64-win7-windows-gnu -Z build-std=std,panic_abort
       - name: Verify no Windows 8+ dependency
         shell: pwsh
         run: |
-          $exe = "target/x86_64-win7-windows-msvc/release/coding01.exe"
-          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
-          # Win8+ 才有的模块，出现任何一个就说明这个包在 Win7 上加载不起来
-          foreach ($dll in @("bcryptprimitives.dll", "api-ms-win-core-synch-l1-2-0.dll", "VCRUNTIME140.dll", "api-ms-win-crt-")) {
-            if ($text.Contains($dll)) { throw "Win7 包仍依赖 $dll" }
+          # 必须解析导入表，不能裸搜字节：那些 DLL 名字会作为字符串常量出现在
+          # 二进制里，裸搜必然误报。
+          $exe = "target/x86_64-win7-windows-gnu/release/coding01.exe"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Select-Object -First 1
+          if (-not $dumpbin) { throw "找不到 dumpbin" }
+          $deps = & $dumpbin.FullName /dependents $exe |
+            Select-String -Pattern '^\s+(\S+\.dll)\s*$' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value.ToLower() }
+          Write-Output ("依赖：" + ($deps -join ", "))
+          foreach ($bad in @("bcryptprimitives.dll", "api-ms-win-core-synch-l1-2-0.dll",
+                             "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            if ($deps -contains $bad) { throw "Win7 包仍依赖 $bad" }
+          }
+          if ($deps | Where-Object { $_ -like "api-ms-win-crt-*" }) {
+            throw "Win7 包仍依赖 UCRT（应链接 msvcrt.dll）"
           }
       - uses: actions/upload-artifact@v4
         with:
           name: coding01-windows7-x86_64
-          path: apps/client/target/x86_64-win7-windows-msvc/release/coding01.exe
+          path: apps/client/target/x86_64-win7-windows-gnu/release/coding01.exe
           if-no-files-found: error
 
   # Windows 11 ARM64：windows-11-arm 是原生 Windows 11 桌面（Arm64）运行器，
