@@ -76,7 +76,9 @@ jobs:
           workspaces: apps/client
           key: win7
       - name: Build for Windows 7
-        run: cargo build --release --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
+        # 仓库根的 rust-toolchain.toml 钉的是 stable，会盖掉 action 装的 nightly，
+        # 所以这里必须显式 `+nightly`，否则 -Z build-std 直接被拒。
+        run: cargo +nightly build --release --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
       - name: Verify no Windows 8+ dependency
         shell: pwsh
         run: |
