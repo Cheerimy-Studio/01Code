@@ -878,17 +878,23 @@ pub fn show_page(ctx: &egui::Context, model: &mut Model) {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(120));
                 }
-                let total = ui.available_width();
-                let side = ((total - MARKET_MAX) * 0.5).max(PAGE_PAD);
-                egui::Frame::none()
-                    .inner_margin(egui::Margin {
-                        left: side,
-                        right: side,
-                        top: 14.0,
-                        bottom: 24.0,
-                    })
+                // 市场页内容（插件 + 技能 + 社区入口）比一屏高，必须包在
+                // ScrollArea 里，否则超出的卡片直接被裁掉、滚轮也没反应。
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        official_market(ui, &mut model.skills);
+                        let total = ui.available_width();
+                        let side = ((total - MARKET_MAX) * 0.5).max(PAGE_PAD);
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin {
+                                left: side,
+                                right: side,
+                                top: 14.0,
+                                bottom: 24.0,
+                            })
+                            .show(ui, |ui| {
+                                official_market(ui, &mut model.skills);
+                            });
                     });
                 return;
             }
