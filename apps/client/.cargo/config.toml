@@ -1,0 +1,10 @@
+# Windows 发布包必须能在没装 VC++ 运行库的机器上直接跑。
+#
+# MSVC 目标默认动态链接 CRT，产物会 import VCRUNTIME140.dll；干净系统（新装的
+# Windows、精简镜像、部分虚拟机）没有这个 DLL，双击就报「找不到 VCRUNTIME140.dll」。
+# 静态链接后 exe 自带 CRT，体积略增，但不再依赖任何可再发行组件。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

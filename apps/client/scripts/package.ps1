@@ -1,4 +1,4 @@
-# Builds the Windows release package.
+﻿# Builds the Windows release package.
 #
 # The package ships the binary plus local runtime helpers only:
 #   fai/       FreeAIControl 01Code edition (Capy / Ptero gateway)
@@ -13,6 +13,10 @@
 
 param(
     [switch]$SkipBuild,
+    # Windows 7 遗留版：产物在 x86_64-win7-windows-gnu 下，由 build.yml 的
+    # build-windows7 job 用 nightly + build-std 构建，这里只负责打包。
+    # 包里不带 Mesa3D：软件 OpenGL 单独出补丁包，用户按需复制进来。
+    [switch]$Win7,
     [string]$OutDir = "dist"
 )
 
@@ -21,13 +25,19 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
 Set-Location $root
 
+$exe = if ($Win7) { "target/x86_64-win7-windows-gnu/release/coding01.exe" } else { "target/release/coding01.exe" }
+
 if (-not $SkipBuild) {
-    cargo build --release --locked
+    if ($Win7) {
+        cargo +nightly build --release --target x86_64-win7-windows-gnu -Z build-std=std,panic_abort
+    } else {
+        cargo build --release --locked
+    }
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 }
 
 $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-$name = "01Code-$ver-windows-x86_64"
+$name = if ($Win7) { "01Code-$ver-windows7-x86_64" } else { "01Code-$ver-windows-x86_64" }
 $pkg = Join-Path $OutDir $name
 
 # 目标目录里可能有用户自己的 data/（配置、账户、历史）。打包只换程序本体：
@@ -47,7 +57,7 @@ if (Test-Path $pkg) {
 }
 New-Item -ItemType Directory -Path $pkg -Force | Out-Null
 
-Copy-Item "target/release/coding01.exe" $pkg
+Copy-Item $exe $pkg
 
 # FreeAIControl 01Code edition: only the runtime files, never a generated
 # capy.yml (it carries account cookies from the machine that built the package).

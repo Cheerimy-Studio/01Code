@@ -5,5 +5,8 @@
   "kind": "fai",
   "name": "FreeAIControl",
   "provider_dir": "fai",
+  "requires_files": [
+    "fai/FreeAIControl.exe"
+  ],
   "version": "1.0.0"
 }

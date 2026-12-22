@@ -1,0 +1,84 @@
+name: 插件 / 技能投稿
+description: 按格式提交插件或技能，管理员审核通过后自动合并，保留原作者信息
+title: "[投稿] "
+labels: ["submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先确认：
+
+        - 清单里的 `id` 只允许小写字母、数字、短横线和下划线，最长 48 字符。
+        - **原作者**会原样写进清单的 `author` 字段，不会被改成提交者。
+        - 管理员打上 `approved` 标签后，机器人会自动校验并合并；校验失败会在本 Issue 里说明原因。
+        - 只提交你有权分发的内容，不要在清单里写 API Key、密码或任何长期凭据。
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 类型
+      description: 插件会真正发请求；技能只注入提示词。
+      options:
+        - 插件（plugin）
+        - 技能（skill）
+    validations:
+      required: true
+
+  - type: input
+    id: item_id
+    attributes:
+      label: ID
+      description: 小写字母、数字、短横线或下划线，最长 48 字符。例如 my-provider
+      placeholder: my-provider
+    validations:
+      required: true
+
+  - type: input
+    id: author
+    attributes:
+      label: 原作者
+      description: 写进清单 author 字段，保留署名。可以填 GitHub 账号或昵称。
+      placeholder: "@your-name"
+    validations:
+      required: true
+
+  - type: textarea
+    id: manifest
+    attributes:
+      label: 清单 JSON
+      description: 插件填 plugin.json 内容；技能填 skill.json 内容。必须包含 name / description / version。
+      render: json
+      placeholder: |
+        {
+          "name": "示例通道",
+          "description": "一句话说明这个通道提供什么模型",
+          "version": "1.0.0",
+          "kind": "provider",
+          "provider": {
+            "base_url": "https://api.example.com/v1",
+            "chat_path": "/chat/completions",
+            "auth": "bearer",
+            "models": [
+              { "id": "example-chat", "label": "Example Chat", "free": true, "ctx": 131072 }
+            ]
+          }
+        }
+    validations:
+      required: true
+
+  - type: textarea
+    id: skill_md
+    attributes:
+      label: SKILL.md（仅技能需要）
+      description: 技能正文，第一行用 `# 名称` 作为标题。插件投稿留空即可。
+      render: markdown
+    validations:
+      required: false
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 补充说明
+      description: 依赖、使用条件、测试方式等，方便审核。
+    validations:
+      required: false

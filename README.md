@@ -128,8 +128,44 @@ Windows 发布产物为 `target/release/coding01.exe`。
 cd apps/client
 ./scripts/package.ps1            # 构建 + 打包，产物在 dist/01Code-<版本>-windows-x86_64.zip
 ./scripts/package.ps1 -SkipBuild # 复用已有 release 构建
+./scripts/package.ps1 -SkipBuild -Win7 # 打包 Win7 遗留版，产物在 dist/01Code-<版本>-windows7-x86_64.zip
 ```
 
 打包时只带程序本体与 `fai/` 运行时，运行期生成的 `data/`、`plugins/`、`skills/` 不会进入发布包；官方插件与技能由「官方市场」按需下载。Release 工作流会在 tag 上自动产出同一个 zip。
+
+### GitHub Actions 构建 Windows 11 版本
+
+不需要本机装 Rust 和 Visual Studio，让 Actions 出包后下载即可：
+
+| 工作流 | 触发 | Windows 产物 |
+| --- | --- | --- |
+| `.github/workflows/build.yml` | Actions 页手动 Run workflow | `01Code-windows-x86_64-package`（解压即用的完整 zip）+ `coding01-windows-x86_64`（单文件 exe）；勾上 `win7` 再加 `01Code-windows7-x86_64-package` + `coding01-windows7-x86_64` |
+| `.github/workflows/release.yml` | 推送 `v*` tag | Release 附件：`01Code-<版本>-windows-x86_64.zip`、`coding01-windows-x86_64.exe`、`coding01-windows-arm64.exe` |
+| `.github/workflows/check.yml` | push / PR | 不产出，只跑 fmt + test + clippy |
+
+- **Windows 11 x64**：跑在 `windows-2025` 运行器上（Windows Server 2025，内核 `10.0.26100`，与 Windows 11 24H2 同内核、同 Windows SDK）。GitHub 不提供 Windows 11 x64 桌面运行器，这个镜像产出的 `coding01.exe` 在 Windows 11 x64 上可直接运行。注意别用 `windows-2019`/`windows-2022`，那是 Windows 10 时代的工具链。
+- **Windows 11 ARM64**（骁龙 X 等）：`windows-11-arm` 是原生 Windows 11 桌面 Arm64 镜像，公有仓库免费，但属公开预览、排队较久。`build.yml` 手动运行时把 `arm64` 勾上才会构建；Release 里作为尽力而为的附加产物，失败不会挡住 x64 发布。Arm64 只发单文件 exe——`fai/FreeAIControl.exe` 是 x64，塞进 arm64 的完整包也跑不起来。
+- Runner 标签显式写成 `windows-2025` 而不是 `windows-latest`，避免镜像标签迁移时构建悄悄换到别的 Windows 版本。
+
+### Windows 7 遗留版
+
+`build.yml` 手动运行时把 `win7` 勾上，会额外跑 `build-windows7` job，产出 `01Code-<版本>-windows7-x86_64.zip`。
+
+- 目标三元组是 `x86_64-win7-windows-gnu`（tier 3，没有预编译 std），配 nightly 的 `-Z build-std=std,panic_abort` 现场编 std。
+- 必须用 GNU 工具链而不是 MSVC：`windows` crate 的合并 import lib 会让 MSVC 的 `link.exe` 保留 `bcryptprimitives.dll`（Win8+）这类条目；GNU ld 只拉实际用到的符号，导入表是干净的。
+- 必须用 MINGW64（msvcrt）而不是 UCRT64：`msvcrt.dll` 从 XP 就有，UCRT 才是 Win7 要额外打补丁的那个。
+- 仓库根的 `rust-toolchain.toml` 钉的是 stable，会盖掉 action 装的 nightly，所以构建命令里显式写 `cargo +nightly`。
+- 包里不带 Mesa3D，需要软件 OpenGL 的机器另外下载 `01Code-<版本>-mesa3d-patch.zip` 解压进去。
+- `fai/FreeAIControl.exe` 依赖 UCRT 与 `bcryptprimitives.dll`，在 Win7 上跑不起来，所以 Win7 版用不了 Capy / Ptero 这两个走本机网关的渠道；直连 API 的渠道（智谱、Z.ai、ClashCore 等）不受影响。
+- Windows XP 不在支持范围：Rust 没有 XP 目标（最低 Win7 tier 3），egui 要 OpenGL 2.0+/DX12 而 XP 封顶 1.5，也没有凭据管理器和 TLS 1.1+。
+
+### 无显卡 / 远程桌面环境
+
+客户端用 egui 的 glow 渲染器，要求 OpenGL 2.0+。RDP 虚拟机、只有 Microsoft Basic Display Adapter 的机器上 OpenGL 往往只有 1.1，启动会报 `egui_glow requires opengl 2.0+`。把 Mesa3D 的软件 OpenGL 放到 `coding01.exe` 同级即可正常渲染：
+
+- 直接下载 Release 里的 `01Code-<版本>-mesa3d-patch.zip`，解压到 `coding01.exe` 所在目录即可，里面就是那三个 DLL 和一份说明。
+- 想自己下：从 [mesa-dist-win](https://github.com/pal1000/mesa-dist-win/releases) 下载 `mesa3d-<版本>-release-msvc.7z`，解压出 `x64/opengl32.dll`、`x64/libgallium_wgl.dll`、`x64/dxil.dll` 三个文件，与 `coding01.exe` 放在一起。
+- 走 CPU 渲染，聊天与工具调用不受影响，只是界面滚动比真机略钝；有正常显卡驱动的机器不要放这三个 DLL。
+- 补丁包不随主包分发：绝大多数机器用不上，塞进主包会让每个包都多 24 MB。
 
 模型能力、计费与上游可用性由言灵中转及其上游决定；上游返回 `渠道暂不可用` 时客户端会原样显示错误。
