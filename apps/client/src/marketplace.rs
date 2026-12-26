@@ -27,6 +27,8 @@ pub struct Item {
     pub version: String,
     /// `(相对路径, 下载地址)`：插件只有 `<id>.json`，技能有 `SKILL.md` / `skill.json`。
     pub files: Vec<(String, String)>,
+    /// 新版插件声明的官方依赖插件 ID；升级时缺失或版本过低会一并安装。
+    pub requires: Vec<String>,
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {
@@ -72,13 +74,12 @@ fn gitee_get(path: &str) -> Result<Value, String> {
 
 fn api_get_for(channel: crate::updater::Channel, path: &str) -> Result<Value, String> {
     match channel {
-        crate::updater::Channel::China => gitee_get(path).or_else(|_| github_get(path)),
+        crate::updater::Channel::China => match gitee_get(path) {
+            Ok(v) if v.is_array() => Ok(v),
+            _ => github_get(path),
+        },
         crate::updater::Channel::Global => github_get(path),
     }
-}
-
-fn api_get(path: &str) -> Result<Value, String> {
-    github_get(path)
 }
 
 fn download_text(url: &str) -> Result<String, String> {
@@ -102,6 +103,23 @@ pub fn safe_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+fn parse_requires(v: &Value) -> Vec<String> {
+    let arr = v["requires"]
+        .as_array()
+        .or_else(|| v["dependencies"].as_array());
+    let Some(arr) = arr else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for x in arr {
+        let id = x.as_str().unwrap_or("");
+        if safe_id(id) && !out.iter().any(|s| s == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
 fn plugin_item(entry: &Value) -> Option<Item> {
     let filename = entry["name"].as_str()?;
     if !filename.ends_with(".json") {
@@ -121,10 +139,11 @@ fn plugin_item(entry: &Value) -> Option<Item> {
         description: v["description"].as_str().unwrap_or("").to_string(),
         version: v["version"].as_str().unwrap_or("1.0.0").to_string(),
         files: vec![(filename.to_string(), url)],
+        requires: parse_requires(&v),
     })
 }
 
-fn skill_item(entry: &Value) -> Option<Item> {
+fn skill_item(entry: &Value, channel: crate::updater::Channel) -> Option<Item> {
     if entry["type"].as_str() != Some("dir") {
         return None;
     }
@@ -132,7 +151,7 @@ fn skill_item(entry: &Value) -> Option<Item> {
     if !safe_id(&id) {
         return None;
     }
-    let children = api_get(&format!("skills/{id}")).ok()?;
+    let children = api_get_for(channel, &format!("skills/{id}")).ok()?;
     let arr = children.as_array()?;
     let mut files = Vec::new();
     for f in arr {
@@ -184,14 +203,11 @@ fn skill_item(entry: &Value) -> Option<Item> {
         description,
         version,
         files,
+        requires: Vec::new(),
     })
 }
 
-/// 拉取官方插件与技能清单（网络调用，调用方应放到后台线程）。
-pub fn catalog() -> Result<Vec<Item>, String> {
-    catalog_for(crate::updater::Channel::Global)
-}
-
+/// 按渠道拉取官方插件与技能清单（网络调用，调用方应放到后台线程）。
 pub fn catalog_for(channel: crate::updater::Channel) -> Result<Vec<Item>, String> {
     let plugins = api_get_for(channel, "plugins")?;
     let skills = api_get_for(channel, "skills")?;
@@ -206,7 +222,7 @@ pub fn catalog_for(channel: crate::updater::Channel) -> Result<Vec<Item>, String
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(skill_item),
+            .filter_map(|e| skill_item(e, channel)),
     );
     if out.is_empty() {
         return Err("官方目录为空".into());
@@ -240,9 +256,51 @@ pub fn has_update(item: &Item) -> bool {
     local_version(item).is_some_and(|v| crate::updater::version_gt(&item.version, &v))
 }
 
-/// 下载并无损安装：插件先写临时文件再替换并保留旧版本备份；技能先在临时目录
-/// 完整写入后整体换入，避免中途失败留下半套文件。
-pub fn install(item: &Item) -> Result<(), String> {
+fn dep_needs_install(dep: &Item) -> bool {
+    match local_version(dep) {
+        Some(local) => crate::updater::version_gt(&dep.version, &local),
+        None => true,
+    }
+}
+
+/// 下载并无损安装；新版插件声明的官方依赖缺失或版本过低时一并安装/升级。
+/// 返回随主插件一并安装的依赖显示名。
+pub fn install(item: &Item, catalog: &[Item]) -> Result<Vec<String>, String> {
+    fn visit(
+        item: &Item,
+        catalog: &[Item],
+        chain: &mut Vec<String>,
+        done: &mut Vec<String>,
+        installed: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if chain.contains(&item.id) || done.contains(&item.id) {
+            return Ok(());
+        }
+        chain.push(item.id.clone());
+        for dep_id in &item.requires {
+            if let Some(dep) = catalog
+                .iter()
+                .find(|x| x.kind == Kind::Plugin && &x.id == dep_id)
+            {
+                if dep_needs_install(dep) {
+                    visit(dep, catalog, chain, done, installed)?;
+                    installed.push(dep.name.clone());
+                }
+            }
+        }
+        install_one(item)?;
+        done.push(item.id.clone());
+        Ok(())
+    }
+    let mut chain = Vec::new();
+    let mut done = Vec::new();
+    let mut installed = Vec::new();
+    visit(item, catalog, &mut chain, &mut done, &mut installed)?;
+    Ok(installed)
+}
+
+/// 插件先写临时文件再替换并保留旧版本备份；技能先在临时目录完整写入后整体换入。
+fn install_one(item: &Item) -> Result<(), String> {
     if !safe_id(&item.id) {
         return Err("无效的插件 ID".into());
     }
@@ -312,8 +370,18 @@ mod tests {
     #[test]
     #[ignore]
     fn live_catalog() {
-        let list = catalog().expect("应能读取官方目录");
+        let list = catalog_for(crate::updater::Channel::Global).expect("应能读取官方目录");
         eprintln!("official items: {}", list.len());
+        assert!(list.iter().any(|i| i.kind == Kind::Plugin));
+        assert!(list.iter().any(|i| i.kind == Kind::Skill));
+    }
+
+    /// 真机联调：国内版走 Gitee 时也应完整读到插件与技能。
+    #[test]
+    #[ignore]
+    fn live_catalog_china() {
+        let list = catalog_for(crate::updater::Channel::China).expect("应能读取 Gitee 官方目录");
+        eprintln!("china official items: {}", list.len());
         assert!(list.iter().any(|i| i.kind == Kind::Plugin));
         assert!(list.iter().any(|i| i.kind == Kind::Skill));
     }
@@ -351,5 +419,14 @@ mod tests {
         assert!(!safe_id("../evil"));
         assert!(!safe_id("a/b"));
         assert!(!safe_id(""));
+    }
+
+    #[test]
+    fn requires_are_parsed_and_sanitized() {
+        let v = serde_json::json!({"requires": ["fai", "clashcore", "../evil", "fai"]});
+        assert_eq!(parse_requires(&v), vec!["fai", "clashcore"]);
+        let old = serde_json::json!({"dependencies": ["fai"]});
+        assert_eq!(parse_requires(&old), vec!["fai"]);
+        assert!(parse_requires(&serde_json::json!({})).is_empty());
     }
 }

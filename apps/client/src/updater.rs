@@ -42,6 +42,14 @@ impl Channel {
         }
     }
 
+    /// 版本与官方市场的内容来源，供设置页明示渠道出处。
+    pub fn source_label(self) -> &'static str {
+        match self {
+            Self::China => "Gitee",
+            Self::Global => "GitHub",
+        }
+    }
+
     pub fn api_url(self) -> String {
         match self {
             Self::Global => format!("https://api.github.com/repos/{REPO}/releases/latest"),
@@ -136,9 +144,8 @@ pub fn asset_for_os(assets: &[Value]) -> Option<(String, String, u64)> {
         })
 }
 
-/// 拉取最新 Release 信息；不下载文件。
-pub fn check_for(channel: Channel) -> Result<Release, String> {
-    let mut req = client()?.get(api_url_for(channel));
+fn fetch_json(url: &str, channel: Channel) -> Result<Value, String> {
+    let mut req = client()?.get(url);
     req = match channel {
         Channel::Global => req.header("Accept", "application/vnd.github+json"),
         Channel::China => req.header("Accept", "application/json"),
@@ -148,7 +155,30 @@ pub fn check_for(channel: Channel) -> Result<Release, String> {
     if !status.is_success() {
         return Err(format!("检查更新失败（HTTP {}）", status.as_u16()));
     }
-    let v: Value = resp.json().map_err(|e| format!("更新信息解析失败：{e}"))?;
+    resp.json().map_err(|e| format!("更新信息解析失败：{e}"))
+}
+
+/// 拉取最新 Release 信息；Gitee 暂无 `/releases/latest` 时回退到 Release 列表。
+fn fetch_release(channel: Channel) -> Result<Value, String> {
+    let latest = fetch_json(&api_url_for(channel), channel);
+    match latest {
+        Ok(v) => Ok(v),
+        Err(e) if channel == Channel::China && e.contains("HTTP 404") => {
+            let list = fetch_json(
+                &format!("https://gitee.com/api/v5/repos/{GITEE_OWNER}/{GITEE_REPO}/releases"),
+                channel,
+            )?;
+            list.as_array()
+                .and_then(|arr| arr.first().cloned())
+                .ok_or_else(|| "国内源暂无正式发行版，请稍后再试".to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 拉取最新 Release 信息；不下载文件。
+pub fn check_for(channel: Channel) -> Result<Release, String> {
+    let v = fetch_release(channel)?;
     let tag = v["tag_name"].as_str().unwrap_or("").trim();
     let version = tag.trim_start_matches('v').to_string();
     if version.is_empty() {
@@ -178,6 +208,16 @@ fn updates_dir() -> Result<PathBuf, String> {
 
 fn backup_path(exe: &Path) -> PathBuf {
     exe.with_extension("exe.bak")
+}
+
+/// 防止把下载页 / 错误 HTML 当成程序本体换入。
+fn is_windows_pe(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 2];
+    f.read_exact(&mut head).is_ok() && &head == b"MZ"
 }
 
 /// 原子换入新可执行文件；失败时回滚。不触碰 data/ 与插件目录。
@@ -219,6 +259,10 @@ pub fn download_and_install(rel: &Release) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp);
         return Err("更新文件不完整，已取消安装".into());
     }
+    if !is_windows_pe(&temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err("下载内容不是可执行程序，已取消安装".into());
+    }
 
     let exe = std::env::current_exe().map_err(|e| format!("无法定位程序文件：{e}"))?;
     swap_binary(&exe, &temp)?;
@@ -255,6 +299,34 @@ mod tests {
         let rel = check_for(Channel::Global).expect("应能读取最新 Release");
         eprintln!("latest v{} · {}", rel.version, rel.asset_name);
         assert!(!rel.version.is_empty());
+    }
+
+    /// 真机联调：国内版 Gitee Release 与资产命名应可被更新器识别。
+    #[test]
+    #[ignore]
+    fn live_check_release_china() {
+        let rel = check_for(Channel::China).expect("应能读取 Gitee 最新 Release");
+        eprintln!("china latest v{} · {}", rel.version, rel.asset_name);
+        assert_eq!(rel.asset_name, "coding01-windows-x86_64.exe");
+    }
+
+    #[test]
+    fn rejects_non_pe_download() {
+        let dir = std::env::temp_dir().join(format!(
+            "01code-pe-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let html = dir.join("error.html");
+        let exe = dir.join("ok.exe");
+        std::fs::write(&html, "<html>404</html>").unwrap();
+        std::fs::write(&exe, b"MZ\x90\x00").unwrap();
+        assert!(!is_windows_pe(&html));
+        assert!(is_windows_pe(&exe));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

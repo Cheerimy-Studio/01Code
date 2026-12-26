@@ -52,8 +52,7 @@ pub struct ProviderModel {
     pub free: bool,
     pub ctx: u64,
     pub vision: bool,
-    /// 广告模型（如 Capy 的 `*-ads`）：使用时展示广告换免费额度；
-    /// 与「限免」（原本收费、01Code 专享免费）是不同机制。
+    /// 广告模型（如 Capy 的 `*-ads`）：使用时展示广告换免费额度。
     pub ads: bool,
 }
 
@@ -608,7 +607,7 @@ pub fn clear_key(id: &str) -> Result<(), String> {
     r
 }
 
-/// 请求路由结果：命中插件即改用插件端点，不再经过言灵中转与设备签名。
+/// 请求路由结果：命中插件即改用插件端点，不再经过网关。
 #[derive(Clone, Debug)]
 pub struct Route {
     pub base: String,
@@ -715,7 +714,7 @@ pub fn invalidate() {
     }
 }
 
-// ─────────── 言灵中转（官方网关）的定义域 ───────────
+// ─────────── 网关模型的定义域 ───────────
 
 /// 网关模型的默认定义域。`EAC/xxx` 这类名字是中转渠道的模型编号，
 /// 展示与计算都必须保留 `EAC/` 层级，前缀只加在定义域之后：

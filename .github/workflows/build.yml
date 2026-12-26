@@ -24,12 +24,32 @@ jobs:
           name: coding01-windows
           path: apps/client/target/release/coding01.exe
           if-no-files-found: error
-      # 完整发布包（含 fai/；官方插件/技能从 GitHub 仓库按需下载），仅 Windows 打包
+      - name: Ensure NSIS is available
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            foreach ($cand in @("C:\Program Files (x86)\NSIS\makensis.exe", "C:\Program Files\NSIS\makensis.exe")) {
+              if (Test-Path $cand) { $makensis = Get-Item $cand; break }
+            }
+          }
+          if (-not $makensis) {
+            $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
+            $dir = Join-Path $env:RUNNER_TEMP "nsis"
+            Invoke-WebRequest -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $dir -Force
+            $exe = Get-ChildItem -Path $dir -Filter makensis.exe -Recurse | Select-Object -First 1
+            if (-not $exe) { throw "makensis.exe not found in NSIS archive" }
+            Add-Content -Path $env:GITHUB_PATH -Value $exe.Directory.FullName
+          }
+      # 完整发布包（含 fai/；官方插件/技能按渠道从 Gitee/GitHub 按需下载），仅 Windows 打包
       - name: Package client with local runtime helpers
         shell: pwsh
         run: ./scripts/package.ps1 -SkipBuild
       - uses: actions/upload-artifact@v4
         with:
           name: 01Code-windows-x86_64-package
-          path: apps/client/dist/*.zip
+          path: |
+            apps/client/dist/*.zip
+            apps/client/dist/01Code-Setup-*.exe
           if-no-files-found: error

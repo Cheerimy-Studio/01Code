@@ -24,6 +24,8 @@ const PAGE_PAD: f32 = 22.0;
 const MARKET_MAX: f32 = 1010.0;
 const DETAIL_MAX: f32 = 900.0;
 const FORM_MAX: f32 = 1080.0;
+/// 能力页顶栏页签：技能 / 插件 / 官方市场
+const TABS: &[&str] = &["技能", "插件", "官方市场"];
 
 pub struct SkillsState {
     /// 页签：0 = 技能（只注入提示词）1 = 插件（可执行能力）
@@ -48,11 +50,19 @@ pub struct SkillsState {
     pub market: Vec<crate::marketplace::Item>,
     pub market_busy: bool,
     pub market_rx: Option<std::sync::mpsc::Receiver<MarketMsg>>,
+    /// 后台拉取/安装期间请求重绘，避免窗口静止时结果不刷新到界面。
+    pub market_ctx: Option<egui::Context>,
+    /// 与设置中的更新渠道保持同源（国内版 Gitee / 国际版 GitHub）。
+    pub channel: crate::updater::Channel,
+    /// 首次进入官方市场时自动拉取一次；失败后交由用户手动刷新。
+    pub market_tried: bool,
+    /// 官方市场子分类：0 = 全部，1 = 插件，2 = Skill
+    pub market_kind: u8,
 }
 
 pub enum MarketMsg {
     Listed(Vec<crate::marketplace::Item>),
-    Installed,
+    Installed(Vec<String>),
     Failed(String),
 }
 
@@ -78,6 +88,10 @@ impl SkillsState {
             market: Vec::new(),
             market_busy: false,
             market_rx: None,
+            market_ctx: None,
+            channel: crate::updater::Channel::China,
+            market_tried: false,
+            market_kind: 0,
         };
         skills::ensure_builtins();
         s.refresh();
@@ -106,18 +120,23 @@ impl SkillsState {
         crate::ui::toast::error(msg);
     }
 
-    /// 后台拉取 GitHub 官方目录；结果由 `tick_market()` 回到 UI 线程。
-    pub fn refresh_market(&mut self) {
+    /// 后台按设置中的更新渠道拉取官方目录；结果由 `tick_market()` 回到 UI 线程。
+    pub fn refresh_market(&mut self, channel: crate::updater::Channel) {
         if self.market_busy {
             return;
         }
         self.market_busy = true;
+        self.market_tried = true;
         crate::ui::toast::info("正在刷新官方市场…");
+        if let Some(ctx) = &self.market_ctx {
+            ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
 
         let (tx, rx) = std::sync::mpsc::channel();
         self.market_rx = Some(rx);
         std::thread::spawn(move || {
-            let msg = match crate::marketplace::catalog() {
+            let msg = match crate::marketplace::catalog_for(channel) {
                 Ok(list) => MarketMsg::Listed(list),
                 Err(e) => MarketMsg::Failed(e),
             };
@@ -132,28 +151,40 @@ impl SkillsState {
         }
         self.market_busy = true;
         crate::ui::toast::info("正在下载官方组件…");
+        if let Some(ctx) = &self.market_ctx {
+            ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         let item = self.market[index].clone();
+        let catalog = self.market.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.market_rx = Some(rx);
         std::thread::spawn(move || {
-            let msg = match crate::marketplace::install(&item) {
-                Ok(()) => MarketMsg::Installed,
+            let msg = match crate::marketplace::install(&item, &catalog) {
+                Ok(deps) => MarketMsg::Installed(deps),
                 Err(e) => MarketMsg::Failed(e),
             };
             let _ = tx.send(msg);
         });
     }
 
-    pub fn tick_market(&mut self) {
+    /// 消费后台结果；返回是否刚完成安装（供调用方同步模型列表）。
+    pub fn tick_market(&mut self) -> bool {
         let Some(rx) = self.market_rx.as_ref() else {
-            return;
+            return false;
         };
         let mut msgs = Vec::new();
         while let Ok(m) = rx.try_recv() {
             msgs.push(m);
         }
+        // 后台还在跑时不能销毁接收端：否则下一帧就把 rx 丢掉，
+        // 线程稍后 send 的消息无人接收，官方目录永远刷不出来。
+        if msgs.is_empty() {
+            return false;
+        }
         self.market_rx = None;
         self.market_busy = false;
+        let mut installed_any = false;
         for msg in msgs {
             match msg {
                 MarketMsg::Listed(list) => {
@@ -163,14 +194,21 @@ impl SkillsState {
                         self.market.len()
                     ));
                 }
-                MarketMsg::Installed => {
+                MarketMsg::Installed(deps) => {
+                    installed_any = true;
                     self.refresh();
                     self.rescan_plugins = true;
-                    crate::ui::toast::success("已安装官方组件");
+                    let msg = if deps.is_empty() {
+                        "已安装官方组件".to_string()
+                    } else {
+                        format!("已安装官方组件（含依赖：{}）", deps.join("、"))
+                    };
+                    crate::ui::toast::success(msg);
                 }
                 MarketMsg::Failed(e) => crate::ui::toast::error(format!("操作失败：{e}")),
             }
         }
+        installed_any
     }
 
     pub fn install_folder(&mut self) {
@@ -785,6 +823,11 @@ fn preview(text: &str) -> String {
 pub fn show_page(ctx: &egui::Context, model: &mut Model) {
     let mut back_to_chat = false;
     let mut back_plugin = false;
+    model.skills.channel = model.settings.update_channel;
+    model.skills.market_ctx = Some(ctx.clone());
+    if model.skills.market_rx.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    }
     egui::CentralPanel::default()
         .frame(egui::Frame::none().fill(t::BG_PAGE).inner_margin(0.0))
         .show(ctx, |ui| {
@@ -808,19 +851,29 @@ pub fn show_page(ctx: &egui::Context, model: &mut Model) {
             } else {
                 MARKET_MAX
             };
-            model.skills.tick_market();
+            if model.skills.tick_market() {
+                model.settings.sync_models();
+            }
+            if model.skills.tab == 2 && model.skills.market.is_empty() && !model.skills.market_tried
+            {
+                model.skills.refresh_market(model.settings.update_channel);
+            }
             if model.skills.tab == 2 {
-                let total = ui.available_width();
-                let side = ((total - MARKET_MAX) * 0.5).max(PAGE_PAD);
-                egui::Frame::none()
-                    .inner_margin(egui::Margin {
-                        left: side,
-                        right: side,
-                        top: 14.0,
-                        bottom: 24.0,
-                    })
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        official_market(ui, &mut model.skills);
+                        let total = ui.available_width();
+                        let side = ((total - MARKET_MAX) * 0.5).max(PAGE_PAD);
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin {
+                                left: side,
+                                right: side,
+                                top: 14.0,
+                                bottom: 24.0,
+                            })
+                            .show(ui, |ui| {
+                                official_market(ui, &mut model.skills);
+                            });
                     });
                 return;
             }
@@ -907,16 +960,6 @@ fn header(
     } else {
         "插件中心"
     };
-    if s.tab == 2 && !s.show_create && s.selected.is_none() {
-        // 官方市场页不渲染文件夹/设置/加号按钮；刷新入口由空态内联按钮提供。
-        bar.label(
-            RichText::new(title)
-                .size(Txt::Title.size())
-                .color(t::TEXT)
-                .strong(),
-        );
-        return rect;
-    }
     bar.label(
         RichText::new(title)
             .size(Txt::Title.size())
@@ -927,9 +970,9 @@ fn header(
         // 标题已写明「新建 / 编辑 Skill」，不再叠一个类型胶囊
     } else if s.selected.is_none() {
         bar.add_space(10.0);
-        tab(&mut bar, s, 0, "技能");
-        tab(&mut bar, s, 1, "插件");
-        tab(&mut bar, s, 2, "官方市场");
+        for (i, label) in TABS.iter().enumerate() {
+            tab(&mut bar, s, i as u8, label);
+        }
     }
 
     let menu_id = bar.id().with("skills-add-menu");
@@ -938,9 +981,8 @@ fn header(
         bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if s.tab == 2 {
-                // 官方市场页只保留刷新目录按钮，不显示文件夹、设置和加号。
                 if icon_btn(ui, icons::Icon::Refresh, false, "刷新官方市场").clicked() {
-                    s.refresh_market();
+                    s.refresh_market(s.channel);
                 }
                 return;
             }
@@ -1082,16 +1124,62 @@ fn official_market(ui: &mut egui::Ui, s: &mut SkillsState) {
         return;
     }
 
-    section_header(ui, "官方发布", s.market.len());
+    let total = s.market.len();
+    let plugins_n = s
+        .market
+        .iter()
+        .filter(|x| x.kind == crate::marketplace::Kind::Plugin)
+        .count();
+    let skills_n = total - plugins_n;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if filter_chip(ui, &format!("全部 {total}"), s.market_kind == 0) {
+            s.market_kind = 0;
+        }
+        if filter_chip(ui, &format!("插件 {plugins_n}"), s.market_kind == 1) {
+            s.market_kind = 1;
+        }
+        if filter_chip(ui, &format!("Skill {skills_n}"), s.market_kind == 2) {
+            s.market_kind = 2;
+        }
+    });
+    ui.add_space(14.0);
+
+    let items: Vec<(usize, crate::marketplace::Item)> = s
+        .market
+        .iter()
+        .cloned()
+        .enumerate()
+        .filter(|(_, it)| match s.market_kind {
+            1 => it.kind == crate::marketplace::Kind::Plugin,
+            2 => it.kind == crate::marketplace::Kind::Skill,
+            _ => true,
+        })
+        .collect();
+    if items.is_empty() {
+        ui.add_space(48.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("该分类暂无官方组件")
+                    .size(Txt::Label.size())
+                    .color(t::MUTED),
+            );
+        });
+        return;
+    }
+    let title = match s.market_kind {
+        1 => "官方插件",
+        2 => "官方 Skill",
+        _ => "官方发布",
+    };
+    section_header(ui, title, items.len());
     ui.add_space(10.0);
     let (cols, card_w) = grid_metrics(ui.available_width());
-    let items = s.market.clone();
     for chunk in items.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_GAP;
-            for item in chunk {
-                let index = items.iter().position(|x| x.id == item.id).unwrap_or(0);
-                official_card(ui, item, card_w, s, index);
+            for (index, item) in chunk {
+                official_card(ui, item, card_w, s, *index);
             }
         });
         ui.add_space(CARD_GAP);
@@ -1158,7 +1246,7 @@ fn empty_market(ui: &mut egui::Ui, s: &mut SkillsState) {
             t::TEXT2,
         );
         if resp.clicked() {
-            s.refresh_market();
+            s.refresh_market(s.channel);
         }
     }
 }
@@ -1246,14 +1334,7 @@ fn official_card(
         (t::ACCENT, egui::Color32::WHITE)
     };
     p.add(Shape::rect_filled(btn, Rounding::same(8.0), bbg));
-    crate::widgets::txt(
-        &p,
-        btn.center().x - 28.0,
-        btn.center().y,
-        label,
-        Txt::Caption,
-        bfg,
-    );
+    crate::widgets::txt_center(&p, btn.center().x, btn.center().y, label, Txt::Caption, bfg);
     if resp.clicked() && (!installed || update) && !s.market_busy {
         s.install_market(index);
     }

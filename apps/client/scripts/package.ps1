@@ -97,6 +97,28 @@ if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $pkg "*") -DestinationPath $zip -Force
 Write-Output ("package: {0}" -f (Resolve-Path $zip).Path)
 
+# 双击即装的 NSIS 安装包：安装前静默卸载旧版，保留用户数据
+$makensis = Get-Command makensis -ErrorAction SilentlyContinue
+if ($makensis) {
+    $makensisExe = $makensis.Source
+} else {
+    $makensisExe = $null
+    foreach ($cand in @("C:\Program Files (x86)\NSIS\makensis.exe", "C:\Program Files\NSIS\makensis.exe")) {
+        if (Test-Path $cand) { $makensisExe = $cand; break }
+    }
+}
+if ($makensisExe) {
+    $stageAbs = (Resolve-Path $pkg).Path
+    $installerAbs = Join-Path (Split-Path -Parent $stageAbs) "01Code-Setup-$ver.exe"
+    $stageArg = "/DSTAGE_DIR=" + ($stageAbs -replace '\\', '/')
+    $outArg = "/DOUTFILE=" + ($installerAbs -replace '\\', '/')
+    & $makensisExe "/DAPPVERSION=$ver" $stageArg $outArg (Join-Path $here "installer.nsi")
+    if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
+    Write-Output ("installer: {0}" -f (Resolve-Path $installerAbs).Path)
+} else {
+    Write-Output "makensis not found; skipped NSIS installer"
+}
+
 # 把用户 data/ 放回目录（不进 zip）
 if ($null -ne $dataBackup -and (Test-Path $dataBackup)) {
     Move-Item $dataBackup (Join-Path $pkg "data") -Force

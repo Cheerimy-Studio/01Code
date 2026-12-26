@@ -11,6 +11,9 @@ use crate::util::rel_time;
 
 use crate::widgets::Txt;
 
+/// 侧栏页面入口注册表：新增页面只需在此登记并实现对应的 `show_page`。
+const NAV_PAGES: &[(Page, icons::Icon, &str)] = &[(Page::Skills, icons::Icon::Grid4, "能力")];
+
 /// 会话行:状态点 + 标题(裁切) + 相对时间
 #[allow(clippy::too_many_arguments)]
 fn session_row(
@@ -507,7 +510,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 p.add(Shape::rect_filled(
                     brect,
                     Rounding::same(3.5),
-                    Color32::from_rgb(0x0F, 0x17, 0x2A),
+                    Color32::from_rgb(0x2B, 0x24, 0x18),
                 ));
                 p.galley(
                     Pos2::new(bx + 5.0, cy - bg.size().y * 0.5 + 1.0),
@@ -537,21 +540,23 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             }
             ui.add_space(8.0);
 
+            for &(page, icon, label) in NAV_PAGES {
+                if menu_row(ui, label, icon, model.page == page) {
+                    model.model_picker_open = false;
+                    model.modal = None;
+                    model.settings.clear_status();
+                    match page {
+                        Page::Skills => {
+                            model.page = Page::Skills;
+                            model.skills.show_market();
+                        }
+                        Page::Chat => model.page = Page::Chat,
+                    }
+                }
+            }
             if menu_row(ui, "设置", icons::Icon::Gear, false) {
                 model.settings.clear_status();
                 model.modal = Some(Modal::Settings);
-            }
-            if menu_row(
-                ui,
-                "插件与技能",
-                icons::Icon::Grid4,
-                model.page == Page::Skills,
-            ) {
-                model.page = Page::Skills;
-                model.model_picker_open = false;
-                model.modal = None;
-                model.settings.clear_status();
-                model.skills.show_market();
             }
             ui.add_space(6.0);
 
@@ -823,7 +828,8 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             }
 
             // 会话列表(为底部用户行预留高度,避免被挤压截断)
-            let user_h = 66.0;
+            const USER_H: f32 = 66.0;
+            let user_h = USER_H;
             let scroll_h = (ui.available_height() - user_h).max(60.0);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -868,14 +874,46 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                     }
                 });
 
-            // 底部用户行：整行可点击，头像与两行文字在区域内垂直居中
+            // 底部用户行：整行可点击，头像、两行文字与齿轮整体左右居中
             let (rect, resp) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), user_h), Sense::click());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), USER_H), Sense::click());
             let p = crate::widgets::clip_at(ui, rect);
+            if resp.hovered() {
+                p.add(Shape::rect_filled(
+                    rect.shrink2(Vec2::new(6.0, 4.0)),
+                    Rounding::same(10.0),
+                    t::HOVER,
+                ));
+            }
             let sep_y = rect.top() + 0.5;
+            p.hline(rect.x_range(), sep_y, Stroke::new(1.0_f32, t::BORDER));
             let cy = (sep_y + rect.bottom() - 8.0) * 0.5;
             let connected = model.settings.key_configured;
-            let ax = rect.left() + 16.0;
+            let host = model.settings.gateway_host();
+            let name = if connected {
+                if host.is_empty() {
+                    "已连接网关".to_string()
+                } else {
+                    host
+                }
+            } else {
+                "未连接网关".to_string()
+            };
+            let sub = if connected {
+                if model.settings.syncing_models {
+                    "正在同步模型…".to_string()
+                } else {
+                    "已配置 API Key".to_string()
+                }
+            } else {
+                "请在设置中配置网关与 API Key".to_string()
+            };
+            let name_gal = p.layout_no_wrap(name, Txt::Section.font(), t::TEXT);
+            let sub_gal = p.layout_no_wrap(sub.to_string(), Txt::Caption.font(), t::FAINT);
+            let text_w = name_gal.size().x.max(sub_gal.size().x);
+            let content_w = 30.0 + 10.0 + text_w + 10.0 + 13.0;
+            let start = rect.left() + ((rect.width() - content_w) * 0.5).max(8.0);
+            let ax = start + 15.0;
             p.add(Shape::circle_filled(
                 Pos2::new(ax, cy),
                 15.0,
@@ -893,50 +931,25 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                 p.add(Shape::circle_filled(dot, 4.8, t::PANEL));
                 p.add(Shape::circle_filled(dot, 3.1, t::GRN));
             }
-            let account_name = model.settings.account_name();
-            let name = if connected {
-                if account_name.is_empty() {
-                    "已登录账户".to_string()
-                } else {
-                    account_name
-                }
-            } else {
-                "未登录".to_string()
-            };
-            let sub = if connected {
-                if model.settings.account.is_null() && model.settings.syncing {
-                    "正在同步账户…"
-                } else {
-                    "已连接言灵中转"
-                }
-            } else {
-                // 不论是否装了插件通道，都明确引导去登录言灵中转
-                "请登录言灵中转账户"
-            };
+            let tx = start + 40.0;
             let clip = egui::Rect::from_min_max(
-                Pos2::new(rect.left() + 40.0, rect.top()),
-                Pos2::new(rect.right() - 34.0, rect.bottom()),
+                Pos2::new(tx, rect.top()),
+                Pos2::new(rect.right() - 6.0, rect.bottom()),
             );
             let pt = crate::widgets::clip_at(ui, clip);
             // 按实际字形高度居中两行文字，避免固定偏移在不同字号/缩放下偏低
-            let name_gal = pt.layout_no_wrap(name, Txt::Section.font(), t::TEXT);
-            let sub_gal = pt.layout_no_wrap(sub.to_string(), Txt::Caption.font(), t::FAINT);
             let gap = 3.0;
             let total = name_gal.size().y + gap + sub_gal.size().y;
             let top = cy - total * 0.5;
+            pt.galley(Pos2::new(tx, top), name_gal.clone(), t::TEXT);
             pt.galley(
-                Pos2::new(rect.left() + 40.0, top),
-                name_gal.clone(),
-                t::TEXT,
-            );
-            pt.galley(
-                Pos2::new(rect.left() + 40.0, top + name_gal.size().y + gap),
+                Pos2::new(tx, top + name_gal.size().y + gap),
                 sub_gal,
                 t::FAINT,
             );
             icons::gear(
                 &p,
-                Pos2::new(rect.right() - 15.0, cy),
+                Pos2::new(start + content_w - 6.5, cy),
                 13.0,
                 if resp.hovered() { t::MUTED } else { t::FAINT },
             );

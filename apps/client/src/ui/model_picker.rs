@@ -25,9 +25,6 @@ fn picker_rows(
                 Some(ModelMeta {
                     ctx: m.ctx,
                     free: m.free,
-                    // AD = 使用时展示广告换免费额度（Capy `*-ads`）；
-                    // 限免 = 原本收费、使用 01Code 才免费的模型，两者互不替代。
-                    ads: m.ads,
                     ..Default::default()
                 }),
                 Some(p.name.clone()),
@@ -47,24 +44,6 @@ fn price_chip(p: &egui::Painter, right: f32, cy: f32, text: &str, fg: Color32, b
     let r = Rect::from_min_max(Pos2::new(right - w, cy - 8.0), Pos2::new(right, cy + 8.0));
     let style = crate::widgets::PillStyle::new(font, bg, fg).rounding(8.0);
     crate::widgets::PillStyle::paint(p, r, text, &style);
-    w + 4.0
-}
-
-/// 右对齐的「AD」迷你徽章：与插件详情页同一套金色样式，供模型选择器行内使用。
-fn ad_chip(p: &egui::Painter, right: f32, cy: f32) -> f32 {
-    let font = Txt::Badge.font();
-    let text_w = p
-        .layout_no_wrap("AD".to_string(), font.clone(), t::GOLD_CHIP_TX)
-        .size()
-        .x;
-    let w = text_w + 8.0;
-    let r = Rect::from_min_max(Pos2::new(right - w, cy - 7.0), Pos2::new(right, cy + 7.0));
-    let style = crate::widgets::PillStyle::new(font, t::GOLD_CHIP_BG, t::GOLD_CHIP_TX)
-        .border(t::GOLD_CHIP_BR)
-        .rounding(4.0)
-        .height(14.0)
-        .pad_x(4.0);
-    crate::widgets::PillStyle::paint(p, r, "AD", &style);
     w + 4.0
 }
 
@@ -116,10 +95,10 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
         model.model_picker_open = false;
         return;
     }
-    // 未登录时也不隐藏选择器：插件模型通道不需要言灵账号
+    // 未连接时也不隐藏选择器：插件模型通道不需要网关凭据
     if !model.settings.key_configured & crate::plugins::model_ids().is_empty() {
         model.model_picker_open = false;
-        let label = "登录言灵中转";
+        let label = "连接网关";
         let font = Txt::Label.font();
         let text_w = ui
             .painter()
@@ -264,7 +243,7 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                         .allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
                     let p = crate::widgets::clip_at(ui, row);
                     let title_text = if model.settings.key_configured {
-                        "言灵中转"
+                        "网关模型"
                     } else {
                         "插件模型通道"
                     };
@@ -332,6 +311,7 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                     if rows.is_empty() {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
+                            ui.add_space(10.0);
                             if model.settings.syncing_models {
                                 ui.add(egui::Spinner::new().size(14.0).color(t::MUTED));
                                 ui.label(
@@ -342,28 +322,13 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                             } else {
                                 ui.label(
                                     RichText::new(if model.settings.key_configured {
-                                        "暂无模型列表"
+                                        "暂无模型"
                                     } else {
-                                        "未登录：可先用插件模型，或登录言灵中转"
+                                        "未连接：可先用插件模型，或在设置中连接网关"
                                     })
                                     .size(Txt::Caption.size())
                                     .color(t::MUTED),
                                 );
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("同步")
-                                                .size(Txt::Caption.size())
-                                                .color(t::TEXT2),
-                                        )
-                                        .fill(t::WHITE)
-                                        .stroke(Stroke::new(1.0_f32, t::BORDER))
-                                        .rounding(7.0),
-                                    )
-                                    .clicked()
-                                {
-                                    model.settings.sync_models();
-                                }
                             }
                         });
                     } else {
@@ -414,12 +379,8 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                                             t::ACCENT,
                                         ));
                                     }
-                                    // 右侧要给「AD + 免费 + 上下文」留位：广告模型多一枚徽章
-                                    let reserve = if meta.as_ref().map(|m| m.ads).unwrap_or(false) {
-                                        112.0
-                                    } else {
-                                        84.0
-                                    };
+                                    // 右侧要给「免费 + 上下文」留位
+                                    let reserve = 84.0;
                                     let text_clip = Rect::from_min_max(
                                         Pos2::new(r.left() + 10.0, r.top()),
                                         Pos2::new(r.right() - reserve, r.bottom()),
@@ -449,53 +410,34 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                                     );
                                     let mut right = r.right() - 10.0;
                                     if let Some(meta) = meta {
-                                        if meta.ads {
-                                            right -= ad_chip(&pr, right, r.center().y);
-                                        }
-                                        if meta.limited_free {
-                                            right -= price_chip(
-                                                &pr,
-                                                right,
-                                                r.center().y,
-                                                "限免",
-                                                t::GOLD_CHIP_TX,
-                                                t::GOLD_CHIP_BG,
-                                            );
-                                        } else if meta.discount > 0.0 {
-                                            right -= price_chip(
-                                                &pr,
-                                                right,
-                                                r.center().y,
-                                                &format!("{:.0}%", meta.discount),
-                                                t::GRN_CHIP_TX,
-                                                t::GRN_CHIP_BG,
-                                            );
-                                        } else if meta.free {
-                                            right -= price_chip(
-                                                &pr,
-                                                right,
-                                                r.center().y,
-                                                "免费",
-                                                t::GRN_CHIP_TX,
-                                                t::GRN_CHIP_BG,
-                                            );
-                                        } else if meta.paid {
-                                            crate::widgets::draw_text_centered_y(
-                                                &pr,
-                                                (right)
-                                                    - pr.layout_no_wrap(
-                                                        "付费".to_string(),
-                                                        Txt::Badge.font().clone(),
-                                                        t::FAINT,
-                                                    )
-                                                    .size()
-                                                    .x,
-                                                r.center().y,
-                                                "付费",
-                                                Txt::Badge.font(),
-                                                t::FAINT,
-                                            );
-                                            right -= 26.0;
+                                        {
+                                            if meta.free {
+                                                right -= price_chip(
+                                                    &pr,
+                                                    right,
+                                                    r.center().y,
+                                                    "免费",
+                                                    t::GRN_CHIP_TX,
+                                                    t::GRN_CHIP_BG,
+                                                );
+                                            } else if meta.paid {
+                                                crate::widgets::draw_text_centered_y(
+                                                    &pr,
+                                                    (right)
+                                                        - pr.layout_no_wrap(
+                                                            "付费".to_string(),
+                                                            Txt::Badge.font().clone(),
+                                                            t::FAINT,
+                                                        )
+                                                        .size()
+                                                        .x,
+                                                    r.center().y,
+                                                    "付费",
+                                                    Txt::Badge.font(),
+                                                    t::FAINT,
+                                                );
+                                                right -= 26.0;
+                                            }
                                         }
                                         if meta.ctx > 0 {
                                             // 与插件页同一套数量级换算：1M / 128k
@@ -552,6 +494,17 @@ pub fn model_picker(ui: &mut egui::Ui, model: &mut Model) {
                                     .color(t::TEXT)
                                     .strong(),
                             );
+                            let tpls = crate::config::cached_thinking_templates();
+                            let eff = crate::config::resolve_thinking(
+                                &tpls,
+                                &model.settings.model,
+                                model.settings.thinking_level as u64,
+                            );
+                            let hint = match eff {
+                                None => "自动思考".to_string(),
+                                Some(e) => format!("模型实际 {}", crate::config::effort_label(&e)),
+                            };
+                            ui.label(RichText::new(hint).size(Txt::Micro.size()).color(t::FAINT));
                         },
                     );
                     ui.add_space(2.0);

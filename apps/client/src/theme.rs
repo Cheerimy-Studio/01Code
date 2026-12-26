@@ -33,7 +33,7 @@ pub const SKY_CHIP_BR: Color32 = Color32::from_rgb(0xF0, 0xD8, 0xA6);
 pub const SKY_CHIP_TX: Color32 = Color32::from_rgb(0x8A, 0x5C, 0x0A);
 pub const SKY_BUBBLE_TX: Color32 = Color32::from_rgb(0x1E, 0x3A, 0x8A);
 
-/// 金黄 = 限免 / 活动权益
+/// 金黄 = 优惠 / 活动权益
 pub const GOLD_CHIP_BG: Color32 = Color32::from_rgb(0xFF, 0xF7, 0xE0);
 pub const GOLD_CHIP_BR: Color32 = Color32::from_rgb(0xF3, 0xD3, 0x8A);
 pub const GOLD_CHIP_TX: Color32 = Color32::from_rgb(0x9A, 0x6A, 0x00);

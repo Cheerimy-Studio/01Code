@@ -367,7 +367,7 @@ fn run_turn(
         .as_str()
         .unwrap_or(crate::settings::DEFAULT_MODEL)
         .to_string();
-    // `插件ID/模型ID` 走插件声明的端点；其余走言灵中转（保留正文兜底解析工具的路径）。
+    // `插件ID/模型ID` 走插件声明的端点；其余走网关（保留正文兜底解析工具的路径）。
     let stats = TurnStats::default();
     let route = match crate::plugins::route(&model) {
         Ok(r) => r,
@@ -378,13 +378,13 @@ fn run_turn(
             base: r.base,
             key: r.key.unwrap_or_default(),
             path: r.chat_path,
-            attest: false,
+            is_gateway: false,
             tools: r.tools,
             proxy: r.proxy,
         },
         None => {
-            // 网关固定为言灵中转，忽略配置里可能被改写的 base_url，避免凭据被带到其他主机
-            let base = match gateway::base(crate::settings::DEFAULT_BASE_URL) {
+            // 使用环境变量或设置里配置的网关地址。
+            let base = match gateway::base(&crate::settings::chat_base_url()) {
                 Ok(b) => b,
                 Err(e) => return (Err(e), stats),
             };
@@ -396,7 +396,7 @@ fn run_turn(
                 base,
                 key,
                 path: "/v1/chat/completions".into(),
-                attest: true,
+                is_gateway: true,
                 tools: true,
                 proxy: crate::clash::gateway_proxy(),
             }
@@ -405,7 +405,7 @@ fn run_turn(
     let base = endpoint.base.clone();
     let key = endpoint.key.clone();
     let path = endpoint.path.clone();
-    let thinking = config::thinking_effort(cfg["thinking_level"].as_u64().unwrap_or(4));
+    let thinking = config::thinking_for_model(&cfg, &model);
     let mode = cfg["access_mode"].as_u64().unwrap_or(0).min(2) as u8;
     let prompt_mode = config::prompt_mode();
     {
@@ -462,11 +462,11 @@ fn run_turn(
             base: &base,
             key: &key,
             path: &path,
-            attest: endpoint.attest,
+            is_gateway: endpoint.is_gateway,
             tools: endpoint.tools,
             proxy: endpoint.proxy.as_deref(),
             model: &model,
-            thinking,
+            thinking: thinking.as_deref(),
             messages: &messages,
             tx,
             sid,
@@ -2265,7 +2265,7 @@ fn tool_defs() -> Value {
                     "required": ["name", "description", "instructions"]
                 }
             }
-        }
+        },
     ])
 }
 
@@ -2274,8 +2274,8 @@ struct Endpoint {
     base: String,
     key: String,
     path: String,
-    /// 是否需要言灵设备签名（仅官方网关）
-    attest: bool,
+    /// 是否走网关通道（而非插件通道）
+    is_gateway: bool,
     /// 是否发送 OpenAI 原生 `tools` 字段
     tools: bool,
     /// ClashCore 出口策略命中的本机代理地址；`None` = 直连
@@ -2288,10 +2288,11 @@ struct StreamCtx<'a> {
     /// ClashCore 出口代理；`None` = 按直连处理
     proxy: Option<&'a str>,
     path: &'a str,
-    attest: bool,
+    is_gateway: bool,
     tools: bool,
     model: &'a str,
-    thinking: &'a str,
+    /// 按模型模板换算后的思考强度；`None` = 该模型不发送 reasoning_effort
+    thinking: Option<&'a str>,
     messages: &'a [Value],
     tx: &'a Sender<Event>,
     sid: &'a str,
@@ -2480,7 +2481,7 @@ fn open_stream(
     ctx_base: &str,
     ctx_key: &str,
     path: &str,
-    attest: bool,
+    is_gateway: bool,
     body_bytes: &[u8],
 ) -> Result<reqwest::blocking::Response, StreamErr> {
     let mut req = client
@@ -2490,11 +2491,6 @@ fn open_stream(
         .header("X-01Code-Client", gateway::CLIENT);
     if !ctx_key.is_empty() {
         req = req.bearer_auth(ctx_key);
-    }
-    if attest {
-        for (name, value) in crate::attest::sign_headers(ctx_base, "POST", path, body_bytes) {
-            req = req.header(name, value);
-        }
     }
     let r = req
         .body(body_bytes.to_vec())
@@ -2506,7 +2502,7 @@ fn open_stream(
         let body = r.text().unwrap_or_default();
         let code = status.as_u16();
         if code == 401 {
-            return Err(StreamErr::fatal(if attest {
+            return Err(StreamErr::fatal(if is_gateway {
                 "登录已失效，请在设置中重新登录".into()
             } else {
                 // 插件通道：直接指向「填 Key」这个可操作动作，UI 会据此弹出凭据窗口
@@ -2518,7 +2514,7 @@ fn open_stream(
                 }
             }));
         }
-        if code == 403 && !attest {
+        if code == 403 && !is_gateway {
             let detail = http_error_detail(&body);
             return Err(StreamErr::fatal(if detail.is_empty() {
                 "插件拒绝访问（HTTP 403，可能是 Key 权限/额度）".to_string()
@@ -2601,7 +2597,7 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
         key,
         proxy,
         path,
-        attest,
+        is_gateway,
         tools,
         model,
         thinking,
@@ -2636,8 +2632,10 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
         "messages": messages,
         "stream": true,
         "stream_options": {"include_usage": true},
-        "reasoning_effort": thinking
     });
+    if let Some(eff) = thinking {
+        body["reasoning_effort"] = json!(eff);
+    }
     if tools {
         body["tools"] = json!(tool_defs());
         body["tool_choice"] = json!("auto");
@@ -2650,7 +2648,7 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
     let retry_base = config::retry_base_ms();
     let mut attempt: u32 = 0;
     loop {
-        let r = match open_stream(&client, base, key, path, attest, &body_bytes) {
+        let r = match open_stream(&client, base, key, path, is_gateway, &body_bytes) {
             Ok(r) => r,
             Err(e) if e.retryable && attempt < retry_max as u32 => {
                 if let Some(turn) = wait_retry(
@@ -3609,6 +3607,11 @@ fn str_arg<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find(|s| !s.is_empty())
 }
 
+/// 读取数字参数，按顺序尝试多个别名（例如 start_line / offset / start）。
+fn num_arg_any(v: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|k| num_arg(v, k))
+}
+
 fn read_file(v: &Value, allow_outside: bool) -> ToolOutcome {
     let Some(path) = path_arg(v) else {
         return fail("缺少 path 参数".into());
@@ -3617,7 +3620,8 @@ fn read_file(v: &Value, allow_outside: bool) -> ToolOutcome {
         Ok(p) => p,
         Err(e) => return fail(e),
     };
-    let has_range = num_arg(v, "start_line").is_some() || num_arg(v, "end_line").is_some();
+    let has_range = num_arg_any(v, &["start_line", "start", "offset", "from_line"]).is_some()
+        || num_arg_any(v, &["end_line", "end", "to_line", "limit"]).is_some();
     let bytes = match std::fs::read(&p) {
         Ok(b) => b,
         Err(e) => return fail(format!("读取 {} 失败：{e}", display_path(&p))),
@@ -3633,14 +3637,18 @@ fn read_file(v: &Value, allow_outside: bool) -> ToolOutcome {
         Err(e) => return fail(format!("读取 {} 失败：{e}", display_path(&p))),
     };
     let all: Vec<&str> = content.lines().collect();
-    let start = num_arg(v, "start_line")
+    let start = num_arg_any(v, &["start_line", "start", "offset", "from_line"])
         .map(|x| x.max(1) as usize - 1)
         .unwrap_or(0)
         .min(all.len());
-    let end = num_arg(v, "end_line")
-        .map(|x| x.max(1) as usize)
-        .unwrap_or(all.len())
-        .min(all.len());
+    let end = match num_arg_any(v, &["end_line", "end", "to_line"]) {
+        Some(x) => x.max(1) as usize,
+        None => match num_arg(v, "limit") {
+            Some(n) => start.saturating_add(n as usize),
+            None => all.len(),
+        },
+    }
+    .min(all.len());
     if end < start {
         return fail("end_line 不能小于 start_line".into());
     }
@@ -3739,6 +3747,8 @@ fn write_file(v: &Value, allow_outside: bool) -> ToolOutcome {
         .as_str()
         .or_else(|| v["text"].as_str())
         .or_else(|| v["data"].as_str())
+        .or_else(|| v["contents"].as_str())
+        .or_else(|| v["body"].as_str())
         .filter(|s| !s.is_empty())
     else {
         return fail("缺少 content 参数".into());
@@ -3779,8 +3789,16 @@ fn replace_in_file(v: &Value, allow_outside: bool) -> ToolOutcome {
         v["old_text"]
             .as_str()
             .or_else(|| v["old_string"].as_str())
-            .or_else(|| v["search"].as_str()),
-        v["new_text"].as_str().or_else(|| v["new_string"].as_str()),
+            .or_else(|| v["search"].as_str())
+            .or_else(|| v["replace_old"].as_str())
+            .or_else(|| v["old"].as_str()),
+        v["new_text"]
+            .as_str()
+            .or_else(|| v["new_string"].as_str())
+            .or_else(|| v["replacement"].as_str())
+            .or_else(|| v["replace_new"].as_str())
+            .or_else(|| v["new"].as_str())
+            .or_else(|| v["replace"].as_str()),
     ) else {
         return fail("需要 path / old_text / new_text 参数".into());
     };
@@ -4016,7 +4034,18 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// 路径参数别名：`path` / `file` / `file_path` / `filename` 都接受，
 /// 有些模型会写 `file` 而不是 `path`。
 fn path_arg(v: &Value) -> Option<&str> {
-    str_arg(v, &["path", "file", "file_path", "filename", "filepath"])
+    str_arg(
+        v,
+        &[
+            "path",
+            "file",
+            "file_path",
+            "filename",
+            "filepath",
+            "dir",
+            "directory",
+        ],
+    )
 }
 
 fn list_files(v: &Value, allow_outside: bool) -> ToolOutcome {
@@ -4028,7 +4057,9 @@ fn list_files(v: &Value, allow_outside: bool) -> ToolOutcome {
     if !p.is_dir() {
         return fail(format!("{} 不是目录", display_path(&p)));
     }
-    let depth = num_arg(v, "depth").unwrap_or(1).clamp(1, 4) as usize;
+    let depth = num_arg_any(v, &["depth", "max_depth"])
+        .unwrap_or(1)
+        .clamp(1, 4) as usize;
     let mut entries = Vec::new();
     let mut truncated = false;
     walk_list(&p, "", depth, &mut entries, &mut truncated);
@@ -4204,10 +4235,11 @@ fn walk_search(
 }
 
 fn run_command(v: &Value, allow_outside: bool, sink: OutputSink) -> ToolOutcome {
-    let Some(command) = v["command"].as_str().filter(|c| !c.trim().is_empty()) else {
+    let Some(command) = str_arg(v, &["command", "cmd", "script", "command_line"]) else {
         return fail("缺少 command 参数".into());
     };
-    let cwd = match resolve_path(v["cwd"].as_str().unwrap_or("."), allow_outside) {
+    let cwd_raw = str_arg(v, &["cwd", "dir", "working_dir", "workdir"]).unwrap_or(".");
+    let cwd = match resolve_path(cwd_raw, allow_outside) {
         Ok(p) => p,
         Err(e) => return fail(e),
     };
@@ -4250,7 +4282,11 @@ fn run_command(v: &Value, allow_outside: bool, sink: OutputSink) -> ToolOutcome 
         let sink = sink.clone();
         std::thread::spawn(move || read_stream_live(s, sink))
     });
-    let timeout = Duration::from_secs(num_arg(v, "timeout_secs").unwrap_or(120).clamp(1, 1800));
+    let timeout = Duration::from_secs(
+        num_arg_any(v, &["timeout_secs", "timeout"])
+            .unwrap_or(120)
+            .clamp(1, 1800),
+    );
     let mut timed_out = false;
     loop {
         match child.try_wait() {
@@ -5550,6 +5586,17 @@ mod tests {
     #[test]
     fn tool_schema_is_valid_json() {
         assert!(tool_defs().is_array());
+        let defs = tool_defs();
+        let names: Vec<&str> = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["function"]["name"].as_str().unwrap_or(""))
+            .collect();
+        for name in ["read_file", "write_file", "run_command", "set_plan"] {
+            assert!(names.contains(&name), "工具 {name} 缺少 schema");
+            assert!(is_known_tool(name));
+        }
     }
 
     #[test]
@@ -5604,10 +5651,10 @@ mod tests {
             key: "",
             proxy: None,
             path: "/chat/completions",
-            attest: false,
+            is_gateway: false,
             tools: false,
             model: "auto/stress",
-            thinking: "medium",
+            thinking: Some("medium"),
             messages: &messages,
             tx: &tx,
             sid: "stress-sse",
@@ -5710,7 +5757,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_models() {
-        let base = gateway::base(crate::settings::DEFAULT_BASE_URL).unwrap();
+        let base = gateway::base(&crate::settings::chat_base_url()).unwrap();
         let key = gateway::key(&base).unwrap();
         let v = gateway::get(&base, &key, "/v1/models").unwrap();
         for m in v["data"].as_array().into_iter().flatten() {
@@ -6160,7 +6207,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// 真机联调：需要系统凭据里已保存言灵中转令牌，默认忽略。
+    /// 真机联调：需要系统凭据里已保存网关 API Key，默认忽略。
     #[test]
     #[ignore]
     fn live_agent_turn() {
@@ -6188,57 +6235,6 @@ mod tests {
         result.expect("agent turn");
         for ev in rx.try_iter() {
             eprintln!("{ev:?}");
-        }
-    }
-
-    /// 设备码登录辅助（默认忽略）：发起授权、打印验证码并轮询，成功后把凭据写入系统钥匙串。
-    /// 用法：cargo test login_device -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn login_device() {
-        use std::io::Write as _;
-        let base = gateway::base(crate::settings::DEFAULT_BASE_URL).expect("base url");
-        let v = gateway::begin(&base).expect("begin device auth");
-        let dc = v["device_code"].as_str().expect("device_code").to_string();
-        let code = v["user_code"].as_str().expect("user_code").to_string();
-        let url = v["verification_uri"]
-            .as_str()
-            .expect("verification_uri")
-            .to_string();
-        let ttl = v["expires_in"].as_u64().unwrap_or(600).clamp(60, 900);
-        let mut interval = v["interval"].as_u64().unwrap_or(5).clamp(5, 60);
-        println!("AUTH_URL={url}");
-        println!("USER_CODE={code}");
-        println!("EXPIRES_IN={ttl}");
-        let _ = std::io::stdout().flush();
-        let started = Instant::now();
-        loop {
-            let remaining = ttl.saturating_sub(started.elapsed().as_secs());
-            if remaining == 0 {
-                panic!("验证码已过期");
-            }
-            std::thread::sleep(Duration::from_secs(interval.min(remaining).max(2)));
-            match gateway::poll(&base, &dc) {
-                Ok(r) => {
-                    if let Some(k) = r["access_token"].as_str() {
-                        gateway::save_key(&base, k).expect("save key");
-                        let mut c = config::read();
-                        c["base_url"] = json!(format!("{base}/v1"));
-                        c["auth_mode"] = json!("device");
-                        c["bound"] = json!(true);
-                        config::write(&c).expect("write config");
-                        println!("LOGIN_OK");
-                        return;
-                    }
-                    match r["error"].as_str() {
-                        Some("authorization_pending") => {}
-                        Some("slow_down") => interval = (interval + 5).min(120),
-                        Some(other) => panic!("授权失败：{other}"),
-                        None => panic!("授权响应无效"),
-                    }
-                }
-                Err(e) => eprintln!("轮询异常（重试）：{e}"),
-            }
         }
     }
 }

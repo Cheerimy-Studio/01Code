@@ -19,6 +19,278 @@ pub fn thinking_label(level: u64) -> &'static str {
         _ => "最高",
     }
 }
+
+/// 模型思考强度模板：与网关 `thinking_templates` 同构，按模型族声明支持档位与默认档位。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThinkingTemplate {
+    pub pattern: String,
+    pub label: String,
+    pub levels: Vec<String>,
+    pub default: String,
+    pub style: String,
+}
+
+fn builtin_thinking_templates() -> Vec<ThinkingTemplate> {
+    const RAW: &[(&str, &str, &[&str], &str, &str)] = &[
+        (
+            "gpt-5",
+            "GPT-5",
+            &["minimal", "low", "medium", "high"],
+            "medium",
+            "effort",
+        ),
+        (
+            "o4",
+            "OpenAI o4",
+            &["low", "medium", "high"],
+            "medium",
+            "effort",
+        ),
+        (
+            "o3",
+            "OpenAI o3",
+            &["low", "medium", "high"],
+            "medium",
+            "effort",
+        ),
+        (
+            "o1",
+            "OpenAI o1",
+            &["low", "medium", "high"],
+            "high",
+            "effort",
+        ),
+        (
+            "claude",
+            "Claude",
+            &["low", "medium", "high", "max"],
+            "high",
+            "budget",
+        ),
+        (
+            "gemini",
+            "Gemini",
+            &["low", "medium", "high"],
+            "high",
+            "budget",
+        ),
+        (
+            "grok",
+            "Grok",
+            &["low", "medium", "high"],
+            "medium",
+            "effort",
+        ),
+        (
+            "deepseek-reasoner",
+            "DeepSeek Reasoner",
+            &["high"],
+            "off",
+            "none",
+        ),
+        ("deepseek-r1", "DeepSeek R1", &["high"], "off", "none"),
+        (
+            "deepseek",
+            "DeepSeek",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+        ("qwq", "QwQ", &["low", "medium", "high"], "medium", "toggle"),
+        (
+            "qwen",
+            "Qwen",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+        ("glm", "GLM", &["low", "medium", "high"], "medium", "toggle"),
+        (
+            "kimi",
+            "Kimi",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+        (
+            "minimax",
+            "MiniMax",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+        (
+            "hunyuan",
+            "混元",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+        (
+            "doubao",
+            "豆包",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+        (
+            "ernie",
+            "文心",
+            &["low", "medium", "high"],
+            "medium",
+            "toggle",
+        ),
+    ];
+    RAW.iter()
+        .map(|(p, l, lv, d, s)| ThinkingTemplate {
+            pattern: (*p).to_string(),
+            label: (*l).to_string(),
+            levels: lv.iter().map(|x| (*x).to_string()).collect(),
+            default: (*d).to_string(),
+            style: (*s).to_string(),
+        })
+        .collect()
+}
+
+/// 解析网关下发的模板数组；缺失或非法项直接跳过。
+pub fn parse_thinking_templates(v: &Value) -> Vec<ThinkingTemplate> {
+    v.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let pattern = t["pattern"].as_str()?.trim().to_lowercase();
+                    if pattern.is_empty() {
+                        return None;
+                    }
+                    let levels: Vec<String> = t["levels"]
+                        .as_array()
+                        .map(|ls| {
+                            ls.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(ThinkingTemplate {
+                        pattern,
+                        label: t["label"].as_str().unwrap_or("").to_string(),
+                        levels,
+                        default: t["default"].as_str().unwrap_or("").to_lowercase(),
+                        style: t["style"].as_str().unwrap_or("effort").to_lowercase(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn templates_to_json(list: &[ThinkingTemplate]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|t| {
+                json!({
+                    "pattern": t.pattern,
+                    "label": t.label,
+                    "levels": t.levels,
+                    "default": t.default,
+                    "style": t.style,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// 读取缓存在本地配置里的思考强度模板表（无缓存时返回空表，回退内置模板）。
+pub fn cached_thinking_templates() -> Vec<ThinkingTemplate> {
+    parse_thinking_templates(&read()["thinking_templates"])
+}
+
+/// 把模板表写入本地配置，供 Agent 线程同步读取；内容不变时不写盘。
+#[allow(dead_code)]
+pub fn set_thinking_templates(list: &[ThinkingTemplate]) {
+    let mut cfg = read();
+    let Some(obj) = cfg.as_object_mut() else {
+        return;
+    };
+    if list.is_empty() {
+        if obj.remove("thinking_templates").is_none() {
+            return;
+        }
+    } else {
+        let next = templates_to_json(list);
+        if obj.get("thinking_templates") == Some(&next) {
+            return;
+        }
+        obj.insert("thinking_templates".into(), next);
+    }
+    let _ = write(&cfg);
+}
+
+fn effort_rank(e: &str) -> u8 {
+    match e {
+        "minimal" => 0,
+        "low" => 1,
+        "medium" => 2,
+        "high" => 3,
+        "max" | "xhigh" => 4,
+        _ => 2,
+    }
+}
+
+fn pick_effort(level: u64, levels: &[String]) -> String {
+    let want = thinking_effort(level);
+    if levels.is_empty() {
+        return want.to_string();
+    }
+    let want_rank = effort_rank(want);
+    let mut best: Option<&String> = None;
+    for l in levels {
+        let r = effort_rank(l);
+        if r <= want_rank && best.is_none_or(|b| effort_rank(b) < r) {
+            best = Some(l);
+        }
+    }
+    best.cloned().unwrap_or_else(|| levels[0].clone())
+}
+
+/// 按模板表解析某模型在指定档位下实际发送的思考强度；`None` = 该模型不发送该字段。
+pub fn resolve_thinking(templates: &[ThinkingTemplate], model: &str, level: u64) -> Option<String> {
+    let level = level.min(4);
+    let list = if templates.is_empty() {
+        builtin_thinking_templates()
+    } else {
+        templates.to_vec()
+    };
+    let m = model.to_lowercase();
+    match list.iter().find(|t| m.contains(&t.pattern)) {
+        Some(t) => {
+            if t.style == "none" || t.default == "off" {
+                None
+            } else {
+                Some(pick_effort(level, &t.levels))
+            }
+        }
+        None => Some(thinking_effort(level).to_string()),
+    }
+}
+
+/// 把 `minimal/low/medium/high/max` 转回中文档位名。
+pub fn effort_label(eff: &str) -> &'static str {
+    match eff {
+        "minimal" => "最低",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "max" | "xhigh" => "最高",
+        _ => "中",
+    }
+}
+
+/// 按当前模型与模板表计算要发送的思考强度；模型不支持思考参数时返回 None（不发送该字段）。
+pub fn thinking_for_model(cfg: &Value, model: &str) -> Option<String> {
+    let level = cfg["thinking_level"].as_u64().unwrap_or(4).min(4);
+    let remote = parse_thinking_templates(&cfg["thinking_templates"]);
+    resolve_thinking(&remote, model, level)
+}
 /// 系统提示词风格：0=标准协议版，1=模拟协议版。
 /// 模拟协议版把工具调用包装成沙盒里的动作标签（`<game_action>`），
 /// 降低强对齐网页端模型对「工具/文件操作」的拒答率。
@@ -335,5 +607,55 @@ mod fai_note_tests {
         super::apply_retry(&mut cfg, 2, 800);
         assert!(cfg.get("agent_retry_max").is_none());
         assert!(cfg.get("agent_retry_base_ms").is_none());
+    }
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_templates_map_effort_per_model() {
+        // GPT-5 只支持 minimal/low/medium/high：最高档收敛到 high
+        assert_eq!(
+            thinking_for_model(&json!({"thinking_level": 4}), "gpt-5.1"),
+            Some("high".into())
+        );
+        assert_eq!(
+            thinking_for_model(&json!({"thinking_level": 0}), "gpt-5"),
+            Some("minimal".into())
+        );
+        // 3 档模型：最高档 → high，最低档 → low
+        assert_eq!(
+            thinking_for_model(&json!({"thinking_level": 4}), "claude-sonnet-4.5"),
+            Some("max".into())
+        );
+        assert_eq!(
+            thinking_for_model(&json!({"thinking_level": 0}), "glm-4.6"),
+            Some("low".into())
+        );
+        // 不支持思考参数的模型不发送 reasoning_effort
+        assert_eq!(
+            thinking_for_model(&json!({"thinking_level": 4}), "deepseek-reasoner"),
+            None
+        );
+        // 未知模型沿用通用档位
+        assert_eq!(
+            thinking_for_model(&json!({"thinking_level": 4}), "acme-x1"),
+            Some("xhigh".into())
+        );
+    }
+
+    #[test]
+    fn gateway_templates_override_builtin() {
+        let cfg = json!({
+            "thinking_level": 4,
+            "thinking_templates": [
+                {"pattern": "acme", "label": "Acme", "levels": ["low", "max"], "default": "low", "style": "effort"}
+            ]
+        });
+        assert_eq!(thinking_for_model(&cfg, "acme-x1"), Some("max".into()));
+        // 网关模板表非空时不再使用内置表（gpt-5 回落到通用档位）
+        assert_eq!(thinking_for_model(&cfg, "gpt-5"), Some("xhigh".into()));
     }
 }

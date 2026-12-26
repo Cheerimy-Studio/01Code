@@ -45,6 +45,10 @@ pub enum Icon {
     Send,
     Pencil,
     Trash,
+    /// 云朵轮廓
+    Cloud,
+    /// 向下箭头 + 托盘（经凭据下载）
+    Download,
 }
 
 /// 几何图元（以调用点为原点、`s` 为单位尺寸的语义坐标，最终再整体居中）。
@@ -88,6 +92,7 @@ pub const fn stroke_w(icon: Icon) -> f32 {
         Icon::Send => 1.9,
         Icon::Pencil => 1.4,
         Icon::Trash => 1.5,
+        Icon::Cloud | Icon::Download => 1.5,
         Icon::Grid4 | Icon::Clock | Icon::Sparkle | Icon::Stop => 1.5,
     }
 }
@@ -140,6 +145,8 @@ icon_fns! {
     send => Send,
     pencil => Pencil,
     trash => Trash,
+    cloud => Cloud,
+    download => Download,
 }
 
 /// 按图标语义生成几何图元（坐标已乘 `s`，以原点为基准）。
@@ -344,6 +351,34 @@ fn prims(icon: Icon, s: f32) -> Vec<Prim> {
                 Prim::Seg(v(-0.02, 0.40), v(0.40, 0.40)),
             ]
         }
+        Icon::Cloud => vec![Prim::Line(vec![
+            v(-0.40, 0.25),
+            v(-0.48, 0.14),
+            v(-0.46, 0.02),
+            v(-0.36, -0.06),
+            v(-0.24, -0.08),
+            v(-0.20, -0.20),
+            v(-0.08, -0.30),
+            v(0.06, -0.30),
+            v(0.18, -0.22),
+            v(0.22, -0.10),
+            v(0.34, -0.10),
+            v(0.44, -0.02),
+            v(0.46, 0.10),
+            v(0.38, 0.22),
+            v(0.24, 0.25),
+            v(-0.40, 0.25),
+        ])],
+        Icon::Download => vec![
+            Prim::Seg(v(0.0, -0.38), v(0.0, 0.08)),
+            Prim::Line(vec![v(-0.22, -0.12), v(0.0, 0.10), v(0.22, -0.12)]),
+            Prim::Line(vec![
+                v(-0.4, 0.24),
+                v(-0.4, 0.38),
+                v(0.4, 0.38),
+                v(0.4, 0.24),
+            ]),
+        ],
         Icon::Trash => {
             let hw = 0.52 * s;
             let top = -0.28 * s;
@@ -448,7 +483,7 @@ pub fn paint_icon(p: &Painter, icon: Icon, c: Pos2, s: f32, color: Color32) {
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 24] = [
+    const ALL: [Icon; 26] = [
         Icon::Folder,
         Icon::Search,
         Icon::Grid4,
@@ -473,6 +508,8 @@ mod tests {
         Icon::Send,
         Icon::Pencil,
         Icon::Trash,
+        Icon::Cloud,
+        Icon::Download,
     ];
 
     /// 每个图标的墨迹包围盒中心必须严格落在调用点（未加 nudge 前）。

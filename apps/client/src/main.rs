@@ -1,8 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod ads;
 mod agent;
-mod attest;
 mod browser;
 mod capy;
 mod clash;
@@ -46,9 +44,6 @@ struct App {
     test_save_at: Option<std::time::Instant>,
     /// 测试钩子:启动后附加一个文件/图片
     attach_path: Option<std::path::PathBuf>,
-    /// 测试钩子:启动完成后自动发起网页登录
-    auto_login: bool,
-    auto_login_at: Option<std::time::Instant>,
     /// 测试钩子:启动后切到空会话(等模拟器初始事件结束)
     new_task_at: Option<std::time::Instant>,
     screenshot_at: std::time::Instant,
@@ -133,14 +128,14 @@ impl App {
         if std::env::var("CODING01_MODEL_DEMO").is_ok() {
             use crate::settings::ModelMeta;
             let demo = [
-                ("auto/deepseek-flash", 128000u64, true, false, 0.0f64),
-                ("deepseek-v4-pro", 256000, false, true, 50.0),
-                ("free-chat", 64000, true, false, 0.0),
-                ("paid-chat", 128000, false, true, 0.0),
+                ("auto/deepseek-flash", 128000u64, false),
+                ("deepseek-v4-pro", 256000, true),
+                ("free-chat", 64000, false),
+                ("paid-chat", 128000, true),
             ];
             model.settings.models.clear();
             model.settings.model_meta.clear();
-            for (id, ctx, limited_free, paid, discount) in demo {
+            for (id, ctx, paid) in demo {
                 model.settings.models.push(id.to_string());
                 model.settings.model_meta.insert(
                     id.to_string(),
@@ -150,9 +145,6 @@ impl App {
                         tps: 55,
                         free: !paid,
                         paid,
-                        limited_free,
-                        discount,
-                        ads: false,
                     },
                 );
             }
@@ -362,10 +354,9 @@ impl App {
             model.plugins.custom_edit = Some(crate::plugins_custom::CustomProvider::blank());
             model.plugins.custom_is_new = true;
         }
-        // 设置页演示：C01_SETTINGS=1；C01_SETTINGS=syncing 顺带展示同步中的提示行
-        if let Ok(v) = std::env::var("C01_SETTINGS") {
+        // 设置页演示：C01_SETTINGS=1 直接打开设置弹窗
+        if std::env::var("C01_SETTINGS").is_ok() {
             model.settings.key_configured = true;
-            model.settings.syncing = v == "syncing";
             model.modal = Some(model::Modal::Settings);
         }
         // 终端实时输出演示：C01_TERM_DEMO=1
@@ -493,38 +484,6 @@ impl App {
                 }));
             }
         }
-        if let Ok(placement) = std::env::var("CODING01_AD") {
-            let placement = match placement.trim() {
-                "corner" | "inline" | "tool" => placement.trim().to_string(),
-                _ => "modal".to_string(),
-            };
-            model.ads.current = Some(crate::ads::Ad {
-                id: "demo-ad".into(),
-                title: "言灵中转 · 01Code 专属优惠".into(),
-                body: "通过 01Code 调用模型可享专属折扣。活动期间使用官方客户端发起请求，费用自动按优惠价结算。".into(),
-                badge: "01Code 专属".into(),
-                cta: "查看活动".into(),
-                url: "https://ai.gzmath.cn".into(),
-                accent: "#315FE9".into(),
-                weight: 1,
-                max_displays: 1,
-                cooldown_secs: 86400,
-                starts_at: 0,
-                ends_at: 0,
-                min_version: String::new(),
-                placement: placement.clone(),
-                dismiss_secs: 0,
-                free_only: false,
-                models: Vec::new(),
-                image: std::env::var("CODING01_AD_IMAGE").unwrap_or_default(),
-                layout: std::env::var("CODING01_AD_LAYOUT").unwrap_or_else(|_| "card".into()),
-                image_ratio: std::env::var("CODING01_AD_RATIO").unwrap_or_else(|_| "wide".into()),
-                enabled: true,
-            });
-            if placement == "modal" {
-                model.modal = Some(model::Modal::Ad);
-            }
-        }
         match std::env::var("CODING01_MODAL").as_deref() {
             Ok("settings") => model.modal = Some(model::Modal::Settings),
             Ok("skills") => {
@@ -549,8 +508,8 @@ impl App {
                     model.settings.clear_status();
                 }
             } else {
-                // 账户与模型列表并行同步；内置 Agent 无需额外运行时
-                model.settings.sync();
+                // 模型列表同步；内置 Agent 无需额外运行时
+                model.settings.sync_models();
             }
         }
         Self {
@@ -568,8 +527,6 @@ impl App {
             attach_path: std::env::var("CODING01_ATTACH")
                 .ok()
                 .map(std::path::PathBuf::from),
-            auto_login: std::env::var("CODING01_LOGIN").is_ok(),
-            auto_login_at: None,
             new_task_at: std::env::var("CODING01_NEW")
                 .is_ok()
                 .then(std::time::Instant::now),
@@ -671,45 +628,6 @@ impl eframe::App for App {
         if self.model.settings.model != self.model.model_name {
             self.model.model_name = self.model.settings.model.clone();
             self.model.ctx_limit = self.model.settings.context_limit(&self.model.model_name);
-        }
-        let current_model = self.model.model_name.clone();
-        let current_free = self
-            .model
-            .settings
-            .model_meta
-            .get(&current_model)
-            .map(|m| m.free && !m.paid)
-            .unwrap_or(false);
-        self.model.ads.tick(
-            ctx,
-            &self.model.settings.base_url,
-            self.model.settings.key_configured,
-            &current_model,
-            current_free,
-        );
-        if self.model.page == model::Page::Chat
-            && self.model.modal.is_none()
-            && !self.model.is_busy()
-            && self.model.input.trim().is_empty()
-            && self
-                .model
-                .ads
-                .current
-                .as_ref()
-                .is_some_and(|ad| ad.placement == "modal")
-        {
-            self.model.modal = Some(model::Modal::Ad);
-        }
-        // 测试钩子:准备完成后自动发起一次网页登录(便于真机验证设备码流程)
-        if self.auto_login && !self.model.settings.busy {
-            let started = *self
-                .auto_login_at
-                .get_or_insert_with(std::time::Instant::now);
-            if started.elapsed().as_secs() >= 2 {
-                self.auto_login = false;
-                self.model.modal = Some(model::Modal::Settings);
-                self.model.settings.login();
-            }
         }
         // 测试钩子:模拟器初始事件结束后切到空会话,用于检查首页布局
         if let Some(t) = self.new_task_at {
@@ -960,6 +878,5 @@ fn seed_all() {
 impl Drop for App {
     fn drop(&mut self) {
         history::flush(&self.model);
-        self.model.settings.cancel_login();
     }
 }

@@ -94,28 +94,8 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                             if model.transcript().is_empty() {
                                 welcome(ui, model);
                             }
-                            let inline_ad =
-                                if model.is_busy() {
-                                    None
-                                } else {
-                                    model.ads.current.clone().filter(|a| {
-                                        a.placement == "inline" || a.placement == "tool"
-                                    })
-                                };
-                            let placement = inline_ad
-                                .as_ref()
-                                .map(|a| a.placement.as_str())
-                                .unwrap_or("");
-                            let inline_image = inline_ad
-                                .as_ref()
-                                .and_then(|ad| model.ads.image_texture(ad));
                             let items = model.transcript();
                             let n = items.len();
-                            let last_tool =
-                                items.iter().rposition(|item| matches!(item, Item::Tool(_)));
-                            let mut ad_shown = false;
-                            let mut ad_close = false;
-                            let mut ad_click = false;
                             let mut user_no = 0usize;
                             let mut edit_idx: Option<usize> = None;
                             // 本回合最后一条用户消息的位置：busy 抬头插在它后面
@@ -154,25 +134,6 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                                     ui.add_space(6.0);
                                     plan_card(ui, &model.todo);
                                     ui.add_space(6.0);
-                                }
-                                if placement == "tool" && Some(i) == last_tool {
-                                    if let Some(ad) = &inline_ad {
-                                        let (close, click) =
-                                            super::ads::draw_inline(ui, ad, inline_image.as_ref());
-                                        ad_close = close;
-                                        ad_click = click;
-                                        ad_shown = true;
-                                    }
-                                }
-                            }
-                            if placement == "inline" || (placement == "tool" && last_tool.is_none())
-                            {
-                                if let Some(ad) = &inline_ad {
-                                    let (close, click) =
-                                        super::ads::draw_inline(ui, ad, inline_image.as_ref());
-                                    ad_close = close;
-                                    ad_click = click;
-                                    ad_shown = true;
                                 }
                             }
                             // 执行中的抬头（01Code + 已处理 Ns + 正在跑的工具）不放在
@@ -220,15 +181,6 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
                             ui.add_space(10.0);
                             for (rid, ok) in clicks {
                                 model.respond_approval(&rid, ok);
-                            }
-                            if ad_shown {
-                                model.ads.mark_shown();
-                            }
-                            if ad_click {
-                                model.ads.report_click();
-                            }
-                            if ad_close {
-                                model.ads.dismiss();
                             }
                         });
                 });
@@ -2541,7 +2493,7 @@ fn composer_has_auth(model: &Model) -> bool {
 
 fn composer_can_send(model: &Model) -> bool {
     let s = &model.settings;
-    !(s.busy || s.logging_in) & composer_has_auth(model)
+    !s.busy & composer_has_auth(model)
 }
 
 fn composer_hint(model: &Model) -> &'static str {
@@ -2551,17 +2503,13 @@ fn composer_hint(model: &Model) -> &'static str {
     }
     let s = &model.settings;
     if !s.key_configured {
-        // 与侧栏账户区保持一致：引导去登录言灵中转
         if crate::plugins::ready(&model.model_name) {
             return "可直接发送，或用插件模型开始对话";
         }
-        return "请登录言灵中转账户后开始对话";
-    }
-    if s.logging_in {
-        return "等待浏览器完成登录…";
+        return "请先在设置中配置网关与 API Key";
     }
     if s.busy {
-        return "正在同步账户…";
+        return "正在同步模型…";
     }
     if model
         .transcript()
@@ -2739,7 +2687,6 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
     // 自绘弹层外框：不用 `popup_above_or_below_widget` 的 Frame::popup——
     // 它自带的边距/边框会与内容叠加，且内容区顶到边缘时顶部边框被描成一条灰线。
     // 这里统一由 Area + 自己的圆角白底卡片控制内边距，几何完全可预期。
-    const POPUP_R: f32 = 10.0;
     let mut popup_rect = Rect::NOTHING;
     if open {
         let area = egui::Area::new(popup_id)
@@ -2758,15 +2705,15 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                         spread: 0.0,
                         color: Color32::from_rgba_unmultiplied(15, 23, 42, 36),
                     })
-                    .inner_margin(egui::Margin::symmetric(6.0, 6.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 10.0))
                     .show(ui, |ui| {
-                        ui.set_width(296.0);
-                        ui.set_min_width(296.0);
-                        ui.set_max_width(296.0);
+                        ui.set_width(280.0);
+                        ui.set_min_width(280.0);
+                        ui.set_max_width(280.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        // 列表整体作为一块固定高度的区域分配：上下由 Frame 的对称
-                        // 内边距（6px）包住，首行顶 / 末行底到卡片边缘严格相等，
-                        // 不再依赖 add_space 与隐式间距叠加。
+                        // 列表整体作为一块固定高度的区域分配：四边都由 Frame 的
+                        // 10px 对称内边距包住，首行顶 / 末行底 / 行卡左右到弹层
+                        // 边缘严格相等，不再额外内缩行卡。
                         const ROW_H: f32 = 46.0;
                         const ROW_GAP: f32 = 2.0;
                         const ROW_COUNT: usize = 3;
@@ -2794,11 +2741,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                                 Sense::click(),
                             );
                             let cy = r.center().y;
-                            // 左右各内缩 POPUP_R，既保留卡片式留白，也让选中底色不贴弹层边缘
-                            let card = Rect::from_min_max(
-                                Pos2::new(r.left() + POPUP_R, r.top()),
-                                Pos2::new(r.right() - POPUP_R, r.bottom()),
-                            );
+                            let card = r;
                             if selected || row.hovered() {
                                 ui.painter().add(Shape::rect_filled(
                                     card,
@@ -2813,7 +2756,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                             } else {
                                 t::MUTED
                             };
-                            let ic = Pos2::new(card.left() + 16.0, cy);
+                            let ic = Pos2::new(card.left() + 12.0, cy);
                             if warn {
                                 icons::shield_alert(&pr, ic, 15.0, icon_color);
                             } else {
@@ -2826,7 +2769,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                             let desc_cy = cy + 10.0;
                             crate::widgets::txt(
                                 &pr,
-                                card.left() + 32.0,
+                                card.left() + 28.0,
                                 name_cy,
                                 name,
                                 crate::widgets::Txt::Body,
@@ -2834,7 +2777,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                             );
                             crate::widgets::txt(
                                 &pr,
-                                card.left() + 32.0,
+                                card.left() + 28.0,
                                 desc_cy,
                                 desc,
                                 crate::widgets::Txt::Caption,
@@ -2842,7 +2785,7 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
                             );
                             if selected {
                                 pr.add(Shape::circle_filled(
-                                    Pos2::new(card.right() - 14.0, cy),
+                                    Pos2::new(card.right() - 12.0, cy),
                                     3.0,
                                     t::ACCENT,
                                 ));

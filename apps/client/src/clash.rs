@@ -207,7 +207,7 @@ pub fn client_for(plugin_id: Option<&str>) -> reqwest::blocking::ClientBuilder {
     }
 }
 
-/// 官方网关（言灵中转）永远直连：ClashCore 只服务于插件出口。
+/// 网关请求永远直连：ClashCore 只服务于插件出口。
 pub fn gateway_proxy() -> Option<String> {
     None
 }

@@ -1,4 +1,3 @@
-pub mod ads;
 pub mod chat;
 pub mod modal;
 pub mod model_picker;

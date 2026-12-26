@@ -13,10 +13,8 @@ use crate::util::now_hhmm;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Modal {
-    /// 设置(账户 / 言灵中转登录)
+    /// 设置
     Settings,
-    /// 网关广告弹窗
-    Ad,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +214,6 @@ pub struct Model {
     pub modal: Option<Modal>,
     pub settings: SettingsState,
     pub skills: crate::ui::skills::SkillsState,
-    pub ads: crate::ads::AdsState,
     /// 插件凭据需要人工处理时的弹窗内容（Key 缺失/过期）
     pub plugin_auth: Option<crate::plugins::AuthPrompt>,
     /// 插件中心当前页签：0=技能 1=插件
@@ -299,7 +296,6 @@ impl Model {
             modal: None,
             settings,
             skills: crate::ui::skills::SkillsState::new(),
-            ads: crate::ads::AdsState::new(),
             plugin_auth: None,
             plugins: crate::ui::plugins::PluginsState::new(),
             pending: Vec::new(),
@@ -543,7 +539,13 @@ impl Model {
         self.new_task_in("默认工作区");
     }
 
-    /// 在指定项目/工作区下新建会话；侧栏按 workspace 自动分组
+    /// 会话是否还没有发过任何信息（含工具调用/流式回复）。
+    pub fn session_is_empty(&self, sid: &str) -> bool {
+        self.transcripts.get(sid).is_none_or(Vec::is_empty)
+    }
+
+    /// 在指定项目/工作区下新建会话；侧栏按 workspace 自动分组。
+    /// 同一工作区已有空会话时直接切过去，并清掉多余空会话，避免连点 ＋ 建出大量空会话。
     pub fn new_task_in(&mut self, workspace: &str) {
         // 该工作区绑定过文件夹就切过去，后续工具调用与 Capy 挂载都用这个目录
         if let Some(dir) = crate::config::project_dir(workspace) {
@@ -555,6 +557,30 @@ impl Model {
         self.workspace_input.clear();
         self.workspace_focus = false;
         self.model_picker_open = false;
+        if let Some(sid) = self
+            .sessions
+            .iter()
+            .find(|s| s.workspace == workspace && self.session_is_empty(&s.sid))
+            .map(|s| s.sid.clone())
+        {
+            let extras: Vec<String> = self
+                .sessions
+                .iter()
+                .filter(|s| {
+                    s.workspace == workspace && s.sid != sid && self.session_is_empty(&s.sid)
+                })
+                .map(|s| s.sid.clone())
+                .collect();
+            for extra in extras {
+                self.sessions.retain(|s| s.sid != extra);
+                self.transcripts.remove(&extra);
+                self.session_todos.remove(&extra);
+                self.session_usage.remove(&extra);
+                self.session_turn.remove(&extra);
+            }
+            self.switch_session(&sid);
+            return;
+        }
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -1167,9 +1193,8 @@ impl Model {
             Event::AuthExpired => {
                 self.settings.clear_auth();
                 self.settings.busy = false;
-                self.settings.syncing = false;
                 self.settings.syncing_models = false;
-                self.settings.status = "登录已失效，请重新登录".into();
+                self.settings.status = "登录已失效，请重新配置 API Key".into();
                 self.turn_busy.clear();
                 self.streaming = false;
                 self.running = 0;
@@ -1788,6 +1813,34 @@ mod tests {
     }
 
     #[test]
+    fn new_task_reuses_single_empty_session_per_workspace() {
+        let mut m = Model::new(true);
+        let before = m.sessions.len();
+        m.new_task_in("默认工作区");
+        let first = m.active_sid.clone();
+        let count = m.sessions.len();
+        // 再点两次 ＋：不新增空会话，仍然停在同一个空会话上
+        m.new_task_in("默认工作区");
+        m.new_task_in("默认工作区");
+        assert_eq!(m.sessions.len(), count, "空会话不应重复创建");
+        assert_eq!(m.active_sid, first, "应复用已有空会话");
+        assert_eq!(count, before + 1);
+        // 发过消息后才会允许再建一个新会话
+        m.transcripts
+            .entry(first.clone())
+            .or_default()
+            .push(Item::User(UserMsg {
+                text: "你好".into(),
+                time: "10:00".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+            }));
+        m.new_task_in("默认工作区");
+        assert_eq!(m.sessions.len(), count + 1);
+        assert_ne!(m.active_sid, first);
+    }
+
+    #[test]
     fn session_done_records_turn_summary_and_clears_busy() {
         let mut m = Model::new(true);
         m.new_task();
@@ -1811,6 +1864,16 @@ mod tests {
         let tps = sum.tps.expect("应有速度");
         assert!((tps - 500.0 / 12.4).abs() < 0.1, "tps={tps}");
         // 换成另一个会话再切回来，汇总要跟着会话走
+        // 当前会话已有内容，新建才会真正切到一个新的空会话
+        m.transcripts
+            .entry(sid.clone())
+            .or_default()
+            .push(Item::User(UserMsg {
+                text: "你好".into(),
+                time: "10:00".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+            }));
         m.new_task();
         assert!(m.last_turn.is_none(), "新会话不应继承上一个会话的汇总");
         m.switch_session(&sid);

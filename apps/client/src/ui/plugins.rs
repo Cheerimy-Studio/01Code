@@ -283,6 +283,7 @@ pub fn page(ui: &mut egui::Ui, model: &mut Model) {
             }
             model.plugins.poll_probe();
             model.plugins.poll_clash();
+            ui.add_space(4.0);
             if model.plugins.custom_edit.is_some() {
                 custom_form(ui, model);
             } else if model.plugins.selected.is_some() {
@@ -1342,8 +1343,7 @@ fn detail(ui: &mut egui::Ui, model: &mut Model) {
             );
             let mut x = r.left() + 10.0 + name_w + 8.0;
             if m.free {
-                // AD = 使用过程展示广告换免费额度；「限免」是原本收费、
-                // 使用 01Code 才免费的模型，两者是不同机制，不能混为一谈。
+                // AD = 使用过程展示广告换免费额度。
                 if m.ads || plugins::is_ad_model(&m.id) {
                     ad_badge(&pr, &mut x, r.center().y);
                 }
