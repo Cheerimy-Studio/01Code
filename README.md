@@ -2,15 +2,19 @@
 
 轻量的桌面 AI 编码客户端，Rust + egui 原生绘制，内置 Agent 工具桥，不依赖额外运行时。
 
-当前版本：**1.0.0**（仅支持 Windows）。
+当前版本为 **1.0.1-Opensource**，仅支持 Windows x86_64。
 
 ## 使用
 
-1. 启动客户端，打开「设置」，填写网关地址（例如 `https://example.com/v1`）。
-2. 在网关用户中心创建 API Key，粘贴到设置页后点击「连接」。
-3. 在输入框右下角选择模型与思考强度，左下角选择访问模式，直接描述任务。
+1. 打开「设置」，填写服务商提供的 OpenAI 兼容 API 地址（例如 https://example.com/v1）并保存。
+2. 输入 API Key，点击「连接」。模型列表和聊天分别使用 /v1/models 与 /v1/chat/completions。也可以直接使用已安装的模型插件。
+3. 在输入框右下角选择模型与思考强度，左下角选择访问模式，然后描述任务。
 
-客户端通过网关的 OpenAI 兼容接口（`/v1/chat/completions`）流式获取回复；需要读写文件或执行命令时调用本地工具，工具结果写回对话后继续，直到任务完成。
+开源版不包含专用协议、设备登录和云盘。凭据按 API 地址单独存入系统凭据管理器。首次使用此版需要重新输入 API Key，已有会话和工作区可继续使用。
+
+## 更新
+
+**-Official** 为官方版，**-Opensource** 为开源版。设置里的国内与国际来源分别对应 Gitee 和 GitHub，两者均只查找当前发行版的正式版本。旧版不区分发行版，首次使用开源版请直接下载带 -Opensource 后缀的 ZIP。公开仓库和各标签的源码均为开源版。
 
 ## 内置 Agent
 
@@ -26,7 +30,7 @@
   - **FreeAIControl**：`kind: fai`，Capy / Ptero 通道的本机前置网关，随包发布，面板负责起停、端口、本机密钥与工作目录挂载。
   - **Capy 通道**：打开 Capy 登录页，粘贴浏览器里的 `__client` Cookie 即完成授权，支持多账户。模型上下文从上游实时拉取；带 `-ads` 的模型在模型选择器与详情页带 `AD` 徽章。
   - **Ptero Guest 通道**：ptero.pro 游客免费模型通道，依赖 FreeAIControl；模型清单自动同步，游客 Key 自动领取与复用；在本机 `127.0.0.1:8789/mcp` 提供 MCP 服务。
-  - **ClashCore**：`kind: clash`，只管插件出口：可选所有插件或指定插件走本机混合端口，网关请求始终直连；支持 Clash/Mihomo YAML 与 Base64 分享链接，面板可一键检测本机内核与代理端口。启用 `-ads` 模型时需要 ClashCore。
+  - **ClashCore**：`kind: clash`，只管插件出口：可选所有插件或指定插件走本机混合端口，自定义 API 请求始终直连；支持 Clash/Mihomo YAML 与 Base64 分享链接，面板可一键检测本机内核与代理端口。启用 `-ads` 模型时需要 ClashCore。
   - 接口与字段说明见 [`docs/PLUGIN_API.md`](docs/PLUGIN_API.md)。
 - **网页**：`web_fetch` 抓取页面并提取正文；`browser` 通过 Chrome DevTools Protocol 操控本机 Chrome/Edge，支持打开、读取、点击、输入、按键、截图与脚本执行，默认无头。
 - **并行**：同一批只读工具会并行执行，结果按调用顺序回填。
@@ -43,11 +47,11 @@
 ## 安全
 
 - 远程凭据只保存到系统凭据管理器；旧版配置中的明文 `token` / `ws_url` 会在启动时清理。
-- 网关地址只允许 HTTPS；本地回环地址允许 HTTP，便于联调。
+- API 地址只允许 HTTPS；本地回环地址允许 HTTP，便于联调。
 - 普通/自主模式的文件工具限制在工作区内，路径会先规范化并校验；`..`、符号链接和绝对路径都不能绕过。
 - 完全访问会跳过路径与审批限制，仅在可信本地环境使用。Shell 命令以当前用户权限执行，不是系统沙箱。
 - 浏览器 `eval` 可执行任意网页脚本，普通/自主模式会要求审批；浏览器使用独立 profile，退出客户端时结束由本客户端启动的浏览器进程。
-- 技能指令会进入系统提示词并发送到网关/模型；只安装可信来源的技能。插件凭据只存系统凭据管理器，并且只发送给 `provider.base_url` 指向的主机。
+- 技能指令会进入系统提示词并发送到模型服务；只安装可信来源的技能。插件凭据只存系统凭据管理器，并且只发送给 `provider.base_url` 指向的主机。
 - 模型返回 401 时客户端提示重新配置 API Key；不会把凭据写入日志或对话历史。
 
 ## 数据目录
@@ -62,7 +66,7 @@
 
 主要文件：
 
-- `config.json`：模型、访问模式、思考强度、网关地址；不含明文凭据
+- `config.json`：模型、访问模式、思考强度、API 地址；不含明文凭据
 - `history.json`：UI 对话记录，保留最近 100 个会话
 - `agent-history.json`：Agent 对话上下文，上限约 8 MiB，按会话保留最近 200 条消息
 - `workspace/browser-shots/`：浏览器截图
@@ -77,7 +81,7 @@ cd apps/client
 cargo build --release --locked
 cargo test --locked
 
-# 真机联调（需要系统凭据中已保存网关 API Key，默认忽略）
+# 真机联调（需要系统凭据中已保存 API Key，默认忽略）
 cargo test live_agent_turn -- --ignored --nocapture
 cargo test live_models -- --ignored --nocapture
 ```
@@ -88,10 +92,12 @@ cargo test live_models -- --ignored --nocapture
 
 ```
 cd apps/client
-./scripts/package.ps1             # 构建 + 打包，产物在 dist/01Code-<版本>-windows-x86_64.zip
+./scripts/package.ps1             # 构建 + 打包，产物在 dist/01Code-<版本>-Opensource-windows-x86_64.zip
 ./scripts/package.ps1 -SkipBuild  # 复用已有 release 构建
 ```
 
 打包只带程序本体与 `fai/` 运行时；`data/`、`plugins/`、`skills/` 不进入发布包，官方插件与技能由「官方市场」按需下载。
 
-模型能力、计费与上游可用性由所连接的网关及其上游决定。
+模型能力、计费与上游可用性由所连接的服务商决定。
+
+开源标签需匹配 Cargo 版本号，例如 v1.0.1-Opensource。推送标签仅构建和验证。需要从 CI 发布时，在对应开源标签上手动运行 Release 工作流。流程仅创建新发行页，不覆盖已有附件。

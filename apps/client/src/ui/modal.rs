@@ -103,43 +103,50 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                 .show(ui, |ui| {
                     ui.set_min_width((width - 28.0).max(240.0));
                     ui.add_space(10.0);
-                    {
+                    ui.add_enabled_ui(!s.busy, |ui| {
                         ui.label(
-                            RichText::new("网关地址")
+                            RichText::new("OpenAI 兼容 API 地址")
                                 .size(Txt::Caption.size())
                                 .color(t::FAINT),
                         );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut s.base_url_draft)
-                                    .desired_width((ui.available_width() - 76.0).max(140.0))
-                                    .hint_text("https://example.com/v1"),
-                            );
+                            let width = (ui.available_width() - 76.0).max(120.0);
                             if ui
                                 .add(
-                                    egui::Button::new(
-                                        RichText::new("保存")
-                                            .size(Txt::Label.size())
-                                            .color(t::TEXT2),
-                                    )
-                                    .fill(t::WHITE)
-                                    .stroke(Stroke::new(1.0_f32, t::BORDER))
-                                    .rounding(8.0)
-                                    .min_size(Vec2::new(64.0, 28.0)),
+                                    egui::TextEdit::singleline(&mut s.base_url_draft)
+                                        .desired_width(width)
+                                        .hint_text("https://example.com/v1"),
+                                )
+                                .changed()
+                            {
+                                s.address_edited();
+                            }
+                            if ui
+                                .add_enabled(
+                                    s.gateway_edited(),
+                                    egui::Button::new("保存").min_size(Vec2::new(64.0, 28.0)),
                                 )
                                 .clicked()
                             {
                                 s.apply_base_url();
                             }
                         });
-                        ui.add_space(10.0);
+                    });
+                    if !s.status.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&s.status)
+                                .size(Txt::Caption.size())
+                                .color(t::TEXT2),
+                        );
                     }
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.heading(if s.key_configured {
-                            "网关连接"
+                            "模型服务"
                         } else {
-                            "连接网关"
+                            "连接模型服务"
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if s.key_configured {
@@ -191,7 +198,7 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            ui.add_enabled_ui(!s.busy, |ui| {
+                            ui.add_enabled_ui(!s.busy && !s.gateway_edited(), |ui| {
                                 if ui
                                     .add_sized(
                                         [104.0, 34.0],
@@ -229,7 +236,7 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                     } else {
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("在网关用户中心创建 API Key 后填入下方")
+                            RichText::new("在服务商控制台创建 API Key 后填入下方")
                                 .size(Txt::Label.size())
                                 .color(t::MUTED),
                         );
@@ -421,7 +428,7 @@ fn settings_window(ctx: &egui::Context, model: &mut Model) {
                         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 retry_label(ui, "当前版本");
                                 ui.label(

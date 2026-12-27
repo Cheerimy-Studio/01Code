@@ -8,12 +8,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 pub const DEFAULT_BASE_URL: &str = "";
 pub const DEFAULT_MODEL: &str = "auto/deepseek-flash";
 
-/// 网关地址：`CODING01_BASE_URL` 优先，其次读取设置里保存的 `base_url`。
+/// API 地址：`CODING01_BASE_URL` 优先，其次读取设置里保存的 `base_url`。
 pub fn base_url() -> String {
-    if let Some(s) = std::env::var("CODING01_BASE_URL")
-        .ok()
-        .filter(|s| gateway::base(s).is_ok())
-    {
+    if let Some(s) = base_url_override() {
         return s;
     }
     if let Some(s) = config::read()["base_url"]
@@ -25,7 +22,13 @@ pub fn base_url() -> String {
     DEFAULT_BASE_URL.to_string()
 }
 
-/// 对话请求使用的网关地址：环境变量或设置中配置的地址。
+fn base_url_override() -> Option<String> {
+    std::env::var("CODING01_BASE_URL")
+        .ok()
+        .filter(|s| gateway::base(s).is_ok())
+}
+
+/// 对话请求使用的 API 地址：环境变量或设置中配置的地址。
 pub fn chat_base_url() -> String {
     base_url()
 }
@@ -40,15 +43,15 @@ pub struct ModelMeta {
 pub enum ResultMsg {
     LoggedOut,
     SyncError(String),
-    Models(Vec<String>, HashMap<String, ModelMeta>),
-    ModelsError(String),
+    Models(u64, Vec<String>, HashMap<String, ModelMeta>),
+    ModelsError(u64, String),
     UpdateChecked(Option<crate::updater::Release>),
     UpdateFailed(String),
     UpdateReady,
 }
 pub struct SettingsState {
     pub base_url: String,
-    /// 设置页里编辑的网关地址草稿
+    /// 设置页里编辑的 API 地址草稿
     pub base_url_draft: String,
     /// 设置页里编辑的 API Key 草稿
     pub key_draft: String,
@@ -77,6 +80,7 @@ pub struct SettingsState {
     pub update_busy: bool,
     tx: Sender<ResultMsg>,
     rx: Receiver<ResultMsg>,
+    model_generation: u64,
     last_models_sync: std::time::Instant,
 }
 /// 解析 /v1/models：只依赖 id；上下文/输出/速度缺失时按 0 处理。
@@ -90,6 +94,14 @@ fn parse_models(data: &[Value]) -> (Vec<String>, HashMap<String, ModelMeta>) {
         // 中转渠道的模型名带 `EAC/` 层级，定义域只加在最前面：
         // `EAC/xxx` → `aicue/EAC/xxx`，展示与计算都保留 EAC。
         let id = crate::plugins::gateway_model_id(raw);
+        if id.is_empty()
+            || crate::plugins::gateway_display_name(&id).is_empty()
+            || id.len() > 512
+            || id.chars().any(char::is_control)
+            || meta.contains_key(&id)
+        {
+            continue;
+        }
         models.push(id.clone());
         meta.insert(
             id,
@@ -107,6 +119,17 @@ fn parse_models(data: &[Value]) -> (Vec<String>, HashMap<String, ModelMeta>) {
     }
     (models, meta)
 }
+
+fn fetch_models(
+    base: &str,
+    key: &str,
+) -> Result<(Vec<String>, HashMap<String, ModelMeta>), String> {
+    let response = gateway::get(base, key, "/v1/models")?;
+    Ok(parse_models(
+        response["data"].as_array().ok_or("模型列表格式无效")?,
+    ))
+}
+
 impl SettingsState {
     pub fn load() -> Self {
         let mut v = config::read();
@@ -124,11 +147,11 @@ impl SettingsState {
         }
         let (tx, rx) = mpsc::channel();
         let base = base_url();
+        let address = gateway::base(&base).unwrap_or_default();
         // 配置标记已绑定但系统凭据缺失时，回到未连接状态
-        let mut key_configured = v["bound"].as_bool().unwrap_or(false);
-        if key_configured {
-            key_configured = gateway::base(&base).is_ok_and(|b| gateway::key(&b).is_ok());
-        }
+        let key_configured = v["bound"].as_bool().unwrap_or(false)
+            && !address.is_empty()
+            && gateway::key(&address).is_ok();
         let base_url_draft = base.clone();
         let mut s = Self {
             base_url: base,
@@ -160,6 +183,7 @@ impl SettingsState {
             update_busy: false,
             tx,
             rx,
+            model_generation: 0,
             last_models_sync: std::time::Instant::now(),
         };
         // 未连接但已装插件模型通道：默认选中第一个插件模型，
@@ -171,8 +195,19 @@ impl SettingsState {
         }
         s
     }
-    /// 保存设置页填写的网关地址（校验通过后写入配置并刷新连接状态）。
+    pub fn gateway_edited(&self) -> bool {
+        self.base_url_draft.trim() != self.base_url.trim()
+    }
+
+    pub fn address_edited(&mut self) {
+        self.key_draft.clear();
+        self.status.clear();
+    }
+
     pub fn apply_base_url(&mut self) {
+        if self.busy {
+            return;
+        }
         let raw = self.base_url_draft.trim().to_string();
         let b = match gateway::base(&raw) {
             Ok(b) => b,
@@ -181,21 +216,47 @@ impl SettingsState {
                 return;
             }
         };
-        let mut c = config::read();
+        if base_url_override().is_some_and(|s| gateway::base(&s).ok().as_ref() != Some(&b)) {
+            self.status = "API 地址由 CODING01_BASE_URL 指定，请先修改该环境变量".into();
+            return;
+        }
+        let mut c = match config::try_read() {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let connected = gateway::key(&b).is_ok();
+        c["bound"] = json!(connected);
         c["base_url"] = json!(format!("{b}/v1"));
         if let Err(e) = config::write(&c) {
             self.status = e;
             return;
         }
+        self.invalidate_models();
+        if gateway::base(&self.base_url).ok().as_ref() != Some(&b) {
+            self.key_draft.clear();
+        }
         self.base_url = format!("{b}/v1");
-        self.key_configured = gateway::key(&b).is_ok();
+        self.base_url_draft.clone_from(&self.base_url);
+        self.key_configured = connected;
+        self.status.clear();
         self.models.clear();
         self.model_meta.clear();
-        crate::ui::toast::info("已保存网关地址");
+        if connected {
+            self.sync_models();
+        }
+        crate::ui::toast::info("已保存API 设置");
     }
+
     /// 保存并验证 API Key：校验通过后写入系统凭据管理器并同步模型列表。
     pub fn apply_key(&mut self) {
         if self.busy {
+            return;
+        }
+        if self.gateway_edited() {
+            self.status = "API 地址有改动，请先保存 API 设置".into();
             return;
         }
         let b = match gateway::base(&self.base_url) {
@@ -211,19 +272,17 @@ impl SettingsState {
             return;
         }
         self.busy = true;
+        self.invalidate_models();
+        let generation = self.model_generation;
         self.status = "正在验证 API Key…".into();
         let tx = self.tx.clone();
         let model = self.model.clone();
         std::thread::spawn(move || {
             let r: Result<(), String> = (|| {
-                let data = gateway::get(&b, &key, "/v1/models")?["data"]
-                    .as_array()
-                    .ok_or("模型列表格式无效")?
-                    .clone();
+                let (models, meta) = fetch_models(&b, &key)?;
                 gateway::save_key(&b, &key)?;
                 persist(&b, &model)?;
-                let (models, meta) = parse_models(&data);
-                let _ = tx.send(ResultMsg::Models(models, meta));
+                let _ = tx.send(ResultMsg::Models(generation, models, meta));
                 Ok(())
             })();
             if let Err(e) = r {
@@ -244,10 +303,16 @@ impl SettingsState {
     }
     /// 思考强度直接写入配置，下一轮请求即时生效。
     pub fn set_thinking_level(&mut self, level: usize) {
-        self.thinking_level = level.min(4);
         let mut c = config::read();
+        let previous = c["thinking_level"].as_u64().unwrap_or(4).min(4) as usize;
+        self.thinking_level = level.min(4);
         c["thinking_level"] = json!(self.thinking_level);
-        let _ = config::write(&c);
+        if let Err(e) = config::write(&c) {
+            self.thinking_level = previous;
+            self.status = format!("无法保存思考强度：{e}");
+            crate::ui::toast::error(self.status.clone());
+            return;
+        }
         self.status = "已更新思考强度".into();
     }
     pub fn access_label(&self) -> &'static str {
@@ -365,20 +430,22 @@ impl SettingsState {
             .unwrap_or_default()
     }
     /// 凭据被网关判定失效：清除本地状态，下次启动回到未连接状态
-    pub(crate) fn clear_auth(&mut self) {
+    fn clear_auth(&mut self) {
+        self.invalidate_models();
         self.key_configured = false;
-        self.busy = false;
         self.models.clear();
         self.model_meta.clear();
-        let base = self.base_url.clone();
-        std::thread::spawn(move || {
-            if let Ok(b) = gateway::base(&base) {
-                let _ = gateway::forget(&b);
-            }
-            let mut c = config::read();
-            c["bound"] = json!(false);
-            let _ = config::write(&c);
-        });
+        if let Ok(b) = gateway::base(&self.base_url) {
+            let _ = gateway::forget(&b);
+        }
+        let mut c = config::read();
+        c["bound"] = json!(false);
+        let _ = config::write(&c);
+    }
+    /// 切换网关、换 Key 或退出时，丢弃旧请求的结果（包括旧的 401）。
+    fn invalidate_models(&mut self) {
+        self.model_generation = self.model_generation.wrapping_add(1);
+        self.syncing_models = false;
     }
     pub fn tick(&mut self) {
         while let Ok(r) = self.rx.try_recv() {
@@ -417,17 +484,17 @@ impl SettingsState {
                 }
                 ResultMsg::SyncError(e) => {
                     self.busy = false;
-                    if e.contains("登录已失效") {
-                        self.clear_auth();
-                    }
                     self.status = format!("连接失败：{e}");
                 }
-                ResultMsg::Models(models, meta) => {
+                ResultMsg::Models(generation, models, meta) => {
+                    if generation != self.model_generation {
+                        continue;
+                    }
                     self.busy = false;
                     self.syncing_models = false;
                     self.key_configured = true;
                     self.key_draft.clear();
-                    self.status = "已连接网关".into();
+                    self.status = "已连接模型服务".into();
                     self.models = models;
                     self.model_meta = meta;
                     // 老版本存的是不带定义域的裸名，这里补上再比对，
@@ -436,7 +503,7 @@ impl SettingsState {
                         self.model = crate::plugins::gateway_model_id(&self.model);
                     }
                     if self.models.is_empty() {
-                        self.status = "网关暂无可用模型，请联系管理员接入".into();
+                        self.status = "服务未返回可用模型".into();
                     }
                     // 模型被管理员下线/改名：自动切到第一个可用模型并应用
                     // 插件通道的选中项不在网关列表里，不能被误判成"已下线"
@@ -452,9 +519,12 @@ impl SettingsState {
                         }
                     }
                 }
-                ResultMsg::ModelsError(e) => {
+                ResultMsg::ModelsError(generation, e) => {
+                    if generation != self.model_generation {
+                        continue;
+                    }
                     self.syncing_models = false;
-                    if e.contains("登录已失效") {
+                    if e == gateway::AUTH_EXPIRED {
                         self.clear_auth();
                     }
                     self.status = format!("模型同步失败：{e}");
@@ -470,26 +540,23 @@ impl SettingsState {
     }
     /// 模型列表按需刷新（5 分钟自动刷新；未连接时由设置页手动触发）。
     pub fn sync_models(&mut self) {
-        if self.busy || self.syncing_models {
+        if !self.key_configured || self.busy || self.syncing_models || self.gateway_edited() {
             return;
         }
         self.last_models_sync = std::time::Instant::now();
         self.syncing_models = true;
+        let generation = self.model_generation;
         let base = self.base_url.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let r = (|| {
                 let b = gateway::base(&base)?;
                 let k = gateway::key(&b)?;
-                let data = gateway::get(&b, &k, "/v1/models")?["data"]
-                    .as_array()
-                    .ok_or("模型列表格式无效")?
-                    .clone();
-                Ok(parse_models(&data))
+                fetch_models(&b, &k)
             })();
             let _ = tx.send(match r {
-                Ok((models, meta)) => ResultMsg::Models(models, meta),
-                Err(e) => ResultMsg::ModelsError(e),
+                Ok((models, meta)) => ResultMsg::Models(generation, models, meta),
+                Err(e) => ResultMsg::ModelsError(generation, e),
             });
         });
     }
@@ -498,37 +565,35 @@ impl SettingsState {
         if self.busy {
             return false;
         }
-        let b = match gateway::base(&self.base_url) {
-            Ok(b) => b,
-            Err(e) => {
-                self.status = e;
-                return false;
-            }
-        };
         if self.model.trim().is_empty() {
             self.status = "请选择模型".into();
             return false;
         }
         // 插件通道的模型不需要网关凭据，也不该把 `bound` 置真
-        let is_plugin = crate::plugins::model_meta(&self.model).is_some();
-        if !is_plugin && gateway::key(&b).is_err() {
-            self.status = "请先配置 API Key".into();
-            return false;
-        }
-        let saved = if is_plugin {
-            persist_plugin(&self.model)
-        } else {
-            persist(&b, &self.model)
-        };
-        if let Err(e) = saved {
-            self.status = e;
-            return false;
-        }
         let mut cfg = config::read();
+        if crate::plugins::model_meta(&self.model).is_none() {
+            let b = match gateway::base(&self.base_url) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.status = e;
+                    return false;
+                }
+            };
+            if !self.key_configured || gateway::key(&b).is_err() {
+                self.status = "请先配置 API Key".into();
+                return false;
+            }
+            cfg["base_url"] = json!(format!("{b}/v1"));
+            cfg["bound"] = json!(true);
+        }
+        cfg["model"] = json!(self.model);
         cfg["access_mode"] = json!(self.access_mode);
         cfg["thinking_level"] = json!(self.thinking_level);
         cfg["prompt_mode"] = json!(self.prompt_mode);
-        let _ = config::write(&cfg);
+        if let Err(e) = config::write(&cfg) {
+            self.status = e;
+            return false;
+        }
         self.status = "已应用设置".into();
         true
     }
@@ -537,12 +602,13 @@ impl SettingsState {
             return;
         }
         self.busy = true;
+        self.invalidate_models();
         let base = self.base_url.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let r = (|| {
                 let b = gateway::base(&base)?;
-                let _ = gateway::forget(&b);
+                gateway::forget(&b)?;
                 let mut v = config::read();
                 v["bound"] = json!(false);
                 config::write(&v)?;
@@ -554,12 +620,6 @@ impl SettingsState {
             });
         });
     }
-}
-/// 插件模型只改选中项：不触碰 `bound`（那是网关连接的标记）。
-fn persist_plugin(model: &str) -> Result<(), String> {
-    let mut v = config::read();
-    v["model"] = json!(model);
-    config::write(&v)
 }
 fn persist(b: &str, model: &str) -> Result<(), String> {
     let mut v = config::read();
@@ -576,6 +636,39 @@ fn persist(b: &str, model: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_gateway_results_cannot_replace_current_models() {
+        crate::agent::with_home("model-sync", |_| {
+            let mut s = SettingsState::load();
+            s.key_configured = true;
+            s.models = vec!["aicue/new".into()];
+            let old = s.model_generation;
+            s.invalidate_models();
+            s.tx.send(ResultMsg::Models(
+                old,
+                vec!["aicue/old".into()],
+                HashMap::new(),
+            ))
+            .unwrap();
+            s.tx.send(ResultMsg::ModelsError(old, gateway::AUTH_EXPIRED.into()))
+                .unwrap();
+            s.tick();
+            assert_eq!(s.models, ["aicue/new"]);
+            assert!(s.key_configured);
+        });
+    }
+    #[test]
+    fn invalid_and_duplicate_models_are_skipped() {
+        let (models, meta) = parse_models(&[
+            json!({"id":" "}),
+            json!({"id":"EAC/a","free":true}),
+            json!({"id":"aicue/EAC/a"}),
+            json!({"id":"a\nb"}),
+        ]);
+        assert_eq!(models, ["aicue/EAC/a"]);
+        assert!(meta["aicue/EAC/a"].free);
+    }
     #[test]
     fn parses_model_metadata_and_tolerates_missing_fields() {
         let data = vec![

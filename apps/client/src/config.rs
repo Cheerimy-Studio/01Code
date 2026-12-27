@@ -273,18 +273,6 @@ pub fn resolve_thinking(templates: &[ThinkingTemplate], model: &str, level: u64)
     }
 }
 
-/// 把 `minimal/low/medium/high/max` 转回中文档位名。
-pub fn effort_label(eff: &str) -> &'static str {
-    match eff {
-        "minimal" => "最低",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "max" | "xhigh" => "最高",
-        _ => "中",
-    }
-}
-
 /// 按当前模型与模板表计算要发送的思考强度；模型不支持思考参数时返回 None（不发送该字段）。
 pub fn thinking_for_model(cfg: &Value, model: &str) -> Option<String> {
     let level = cfg["thinking_level"].as_u64().unwrap_or(4).min(4);
@@ -522,12 +510,27 @@ pub fn set_fai_note(note: &str) -> Result<(), String> {
 }
 
 pub fn read() -> Value {
-    std::fs::read(data_dir().join("config.json"))
-        .ok()
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or(json!({}))
+    try_read().unwrap_or_else(|_| json!({}))
 }
+
+/// 普通界面偏好可以使用默认值。网关连接和写入配置必须区分文件缺失与读取失败。
+pub fn try_read() -> Result<Value, String> {
+    match std::fs::read(data_dir().join("config.json")) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| "配置文件格式错误".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(_) => Err("读取配置失败".into()),
+    }
+}
+
+static CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn write(v: &Value) -> Result<(), String> {
+    let _guard = CONFIG_LOCK.lock().map_err(|_| "配置写入锁异常")?;
+    // 不覆盖已损坏的现有配置。
+    try_read()?;
     private_write(&data_dir().join("config.json"), v)
 }
 pub fn private_write(path: &std::path::Path, v: &Value) -> Result<(), String> {

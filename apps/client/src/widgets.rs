@@ -297,26 +297,34 @@ pub fn txt_right(p: &Painter, x_right: f32, cy: f32, s: &str, kind: Txt, color: 
 /// 返回可直接交给 `draw_text_centered_y` 的字符串——和普通文字走同一套绘制，
 /// 不会出现「省略版本比正常版本高 1px」。
 pub fn ellipsize_tail(p: &Painter, text: &str, font: &FontId, max_w: f32) -> String {
-    let w = |s: &str| {
-        p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+    // 所有单行控件采用相同的宽度判定，避免换行或省略号本身挤进相邻按钮。
+    if text.is_empty() || max_w <= 0.0 {
+        return String::new();
+    }
+    let text = text.replace(['\r', '\n'], " ");
+    let fits = |s: &str| {
+        p.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
             .size()
             .x
+            <= max_w + 0.01
     };
-    // 0.01px 容差：刚好放得下的短文本不应因浮点误差被截断
-    if w(text) <= max_w + 0.01 {
-        return text.to_string();
+    if fits(&text) {
+        return text;
     }
-    let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len();
-    while keep > 1 {
-        let head: String = chars[..keep].iter().collect();
-        let cand = format!("{head}…");
-        if w(&cand) <= max_w + 0.01 {
-            return cand;
+    if !fits("…") {
+        return String::new();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let (mut low, mut high) = (0, ends.len() - 1);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if fits(&format!("{}…", &text[..ends[mid]])) {
+            low = mid;
+        } else {
+            high = mid - 1;
         }
-        keep -= 1;
     }
-    "…".to_string()
+    format!("{}…", &text[..ends[low]])
 }
 
 /// 单行省略版。
@@ -455,7 +463,7 @@ impl PillStyle {
 }
 
 /// 与 `draw_text_centered_y` 同样的垂直居中，但限制最大宽度，
-/// 超出用「…」省略（交给 egui 排版引擎，避免硬裁剪切在半个字上）。
+/// 复用单行省略和光学校正，不为极窄的文本区强制预留最小宽度。
 pub fn draw_text_centered_clipped(
     p: &Painter,
     x: f32,
@@ -465,29 +473,10 @@ pub fn draw_text_centered_clipped(
     color: Color32,
     max_w: f32,
 ) {
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_string(),
-        egui::TextFormat {
-            font_id: font,
-            color,
-            ..Default::default()
-        },
-    );
-    job.wrap.max_width = max_w.max(12.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    let (font, gal) = {
-        let font = job
-            .sections
-            .first()
-            .map(|s| s.format.font_id.clone())
-            .unwrap_or_else(|| FontId::proportional(12.0));
-        let gal = p.layout_job(job);
-        (font, gal)
-    };
-    let y = cy - optical_center_from_top(&font, &gal);
-    p.galley(Pos2::new(x, y), gal, color);
+    let shown = ellipsize_tail(p, text, &font, max_w);
+    if !shown.is_empty() {
+        draw_text_centered_y(p, x, cy, &shown, font, color);
+    }
 }
 
 /// 统一的圆角描边：描边以 rect 边界为中心向两侧铺 0.5px，若直接用原始 rect，

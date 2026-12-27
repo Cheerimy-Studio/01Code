@@ -294,14 +294,10 @@ impl Transport for Agent {
                         busy: false,
                     });
                     if let Err(e) = result {
-                        if e.contains("登录已失效") || e.contains("请先登录") {
-                            let _ = tx.send(Event::AuthExpired);
-                        } else {
-                            let _ = tx.send(Event::Sys {
-                                sid: sid.clone(),
-                                text: e,
-                            });
-                        }
+                        let _ = tx.send(Event::Sys {
+                            sid: sid.clone(),
+                            text: e,
+                        });
                         let _ = tx.send(Event::MessageEnd { sid: sid.clone() });
                         let _ = tx.send(Event::SessionDone {
                             sid: sid.clone(),
@@ -2269,7 +2265,7 @@ fn tool_defs() -> Value {
     ])
 }
 
-/// 本次回合实际使用的模型端点（官方网关或插件通道）。
+/// 本次回合实际使用的模型端点（OpenAI 兼容服务或插件通道）。
 struct Endpoint {
     base: String,
     key: String,
@@ -2475,6 +2471,13 @@ fn sse_error(v: &Value) -> Option<StreamErr> {
     })
 }
 
+struct Reply {
+    status: u16,
+    stream: bool,
+    retry_after: Option<u64>,
+    body: Box<dyn Read>,
+}
+
 /// 无状态请求：发一次 HTTP，拿到响应头；错误分类决定能否重试。
 fn open_stream(
     client: &reqwest::blocking::Client,
@@ -2483,27 +2486,41 @@ fn open_stream(
     path: &str,
     is_gateway: bool,
     body_bytes: &[u8],
-) -> Result<reqwest::blocking::Response, StreamErr> {
-    let mut req = client
-        .post(format!("{ctx_base}{path}"))
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .header("X-01Code-Client", gateway::CLIENT);
-    if !ctx_key.is_empty() {
-        req = req.bearer_auth(ctx_key);
-    }
-    let r = req
-        .body(body_bytes.to_vec())
-        .send()
-        .map_err(|e| StreamErr::retryable(format!("无法连接模型服务：{e}"), None))?;
-    let status = r.status();
-    if !status.is_success() {
-        let retry_after = parse_retry_after(r.headers().get("retry-after"));
-        let body = r.text().unwrap_or_default();
-        let code = status.as_u16();
+) -> Result<Reply, StreamErr> {
+    let reply = {
+        let mut req = client
+            .post(format!("{ctx_base}{path}"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream");
+        if !ctx_key.is_empty() {
+            req = req.bearer_auth(ctx_key);
+        }
+        let r = req
+            .body(body_bytes.to_vec())
+            .send()
+            .map_err(|e| StreamErr::retryable(format!("无法连接模型服务：{e}"), None))?;
+        Reply {
+            status: r.status().as_u16(),
+            stream: r
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream")),
+            retry_after: parse_retry_after(r.headers().get("retry-after")),
+            body: Box::new(r),
+        }
+    };
+    let code = reply.status;
+    if !(200..300).contains(&code) {
+        let retry_after = reply.retry_after;
+        let mut body = String::new();
+        let _ = reply.body.take(16 * 1024).read_to_string(&mut body);
+        if !ctx_key.is_empty() && body.contains(ctx_key) {
+            body.clear();
+        }
         if code == 401 {
             return Err(StreamErr::fatal(if is_gateway {
-                "登录已失效，请在设置中重新登录".into()
+                gateway::AUTH_EXPIRED.into()
             } else {
                 // 插件通道：直接指向「填 Key」这个可操作动作，UI 会据此弹出凭据窗口
                 let detail = http_error_detail(&body);
@@ -2537,7 +2554,7 @@ fn open_stream(
         }
         return Err(StreamErr::fatal(http_error_text(code, &body)));
     }
-    Ok(r)
+    Ok(reply)
 }
 
 fn canceled_turn() -> AssistantTurn {
@@ -2619,6 +2636,9 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
         .timeout(Duration::from_secs(300))
         .user_agent(gateway::CLIENT)
         .redirect(reqwest::redirect::Policy::none());
+    if is_gateway {
+        builder = builder.no_proxy();
+    }
     // 命中 ClashCore 出口策略的请求统一从本机混合端口出去
     if let Some(p) = proxy {
         if let Ok(px) = reqwest::Proxy::all(p) {
@@ -2665,17 +2685,16 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
                 }
                 continue;
             }
-            Err(e) => return Err(e.msg),
+            Err(e) => {
+                if is_gateway && e.msg == gateway::AUTH_EXPIRED {
+                    let _ = tx.send(Event::AuthExpired);
+                }
+                return Err(e.msg);
+            }
         };
-        let content_type = r
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !content_type.contains("text/event-stream") {
+        if !r.stream {
             // 单次 JSON 响应（一次性返回 body）：分段读以保留取消/空闲检测。
-            let text = match read_stream_with_stall(r, sid, cancels, tx) {
+            let text = match read_json_body(r.body, sid, cancels) {
                 Ok(Some(text)) => text,
                 Ok(None) => return Ok(canceled_turn()),
                 Err(e) => return Err(e),
@@ -2686,7 +2705,7 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
         }
         // 流式 SSE 读取：统一走 `drive_stream`（断流保留已收内容、读错误不丢字、可取消）。
         let mut acc = StreamAcc::default();
-        let canceled = drive_stream(r, sid, cancels, tx, &mut acc)?;
+        let canceled = drive_stream(r.body, sid, cancels, tx, &mut acc)?;
         if let Some(e) = acc.stream_error.take() {
             if e.retryable
                 && attempt < retry_max as u32
@@ -2709,20 +2728,7 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
             }
             return Err(e.msg);
         }
-        let calls = acc
-            .calls
-            .into_values()
-            .filter(|a| !a.name.is_empty())
-            .map(|a| ToolCall {
-                id: a.id,
-                name: a.name,
-                args: if a.args.trim().is_empty() {
-                    "{}".into()
-                } else {
-                    a.args
-                },
-            })
-            .collect();
+        let calls = collect_calls(acc.calls);
         return Ok(AssistantTurn {
             text: acc.text,
             calls,
@@ -2732,159 +2738,146 @@ fn request_stream(ctx: StreamCtx<'_>) -> Result<AssistantTurn, String> {
     }
 }
 
-/// 读取非 SSE 响应（单次 JSON）：按 8KB 分块读，期间可取消；长时间无新数据时
-/// 只做一次提示，不主动断开（模型可能慢）。
-/// 返回 `Ok(None)` 表示已取消。
-fn read_stream_with_stall(
-    mut r: reqwest::blocking::Response,
+// 累计上限也覆盖大量小帧，避免异常响应持续占用内存。
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TOOL_CALLS: usize = 16;
+
+fn read_json_body(
+    mut r: impl Read,
     sid: &str,
     cancels: &Arc<Mutex<HashSet<String>>>,
-    tx: &Sender<Event>,
 ) -> Result<Option<String>, String> {
-    let mut text = String::new();
+    // 跨分块的中文字符必须等字节完整后再解码。
+    let mut bytes = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
         if is_canceled(cancels, sid) {
             return Ok(None);
         }
-        match r.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => text.push_str(&String::from_utf8_lossy(&buf[..n])),
-            Err(e) => {
-                if text.is_empty() {
-                    return Err(format!("读取模型响应失败：{e}"));
-                }
-                // 读了一半断了：保留已经拿到的内容，避免整段丢弃
-                let _ = tx.send(Event::Sys {
-                    sid: sid.to_string(),
-                    text: "连接中断，保留已接收内容".into(),
-                });
-                break;
-            }
+        let n = r
+            .read(&mut buf)
+            .map_err(|e| format!("读取模型响应失败：{e}"))?;
+        if n == 0 {
+            break;
         }
+        if bytes.len() + n > MAX_RESPONSE_BYTES {
+            return Err("模型响应超过 32 MB".into());
+        }
+        bytes.extend_from_slice(&buf[..n]);
     }
-    Ok(Some(text))
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "模型响应不是有效的 UTF-8 文本".into())
 }
 
-/// 流式 SSE 驱动器：按行解析 `data:` 事件，逐条交给 `ingest_chunk`。
-/// 重点：
-///   - 断流（`read` 返回 0 或报错）且已收到部分内容 → 保留已收内容正常返回；
-///   - 任何阶段都可被取消（取消返回 `canceled = true`）；
-///   - 不会因为解析失败把已经预览出去的文字丢掉；
-///   - 长时间无新数据只提示一次，不主动断开。
-///
-/// 返回是否被取消。
+/// 逐条处理 SSE。正文已经展示时保留预览，错误或断流时不执行未完成的工具调用。
 fn drive_stream(
-    mut r: reqwest::blocking::Response,
+    mut r: impl Read,
     sid: &str,
     cancels: &Arc<Mutex<HashSet<String>>>,
     tx: &Sender<Event>,
     acc: &mut StreamAcc,
 ) -> Result<bool, String> {
-    let mut buf: Vec<u8> = Vec::new();
+    let mut line = Vec::new();
     let mut chunk = [0u8; 8192];
-    let mut done = false;
+    let mut total = 0;
     let mut canceled = false;
-    loop {
+    let mut finished = false;
+    'stream: loop {
         if is_canceled(cancels, sid) {
             canceled = true;
             break;
         }
         let n = match r.read(&mut chunk) {
             Ok(n) => n,
-            Err(e) => {
-                // 读出错：只要已收到过内容就保留（不把整轮丢掉），并如实标记 eof 未达。
-                let is_timeout = e
-                    .get_ref()
-                    .and_then(|inner| inner.downcast_ref::<std::io::Error>())
-                    .is_some_and(|inner| inner.kind() == std::io::ErrorKind::TimedOut);
-                if acc.started || !acc.calls.is_empty() || !acc.text.is_empty() {
-                    let note = if is_timeout {
-                        "\n\n（响应超时，保留已接收内容）"
-                    } else {
-                        "\n\n（连接中断，保留已接收内容）"
-                    };
-                    let _ = tx.send(Event::MessageDelta {
-                        sid: sid.to_string(),
-                        text: note.into(),
-                    });
-                    break;
-                }
-                // 什么都没收到就断了：只有在能重试的场景下才向上报错（由调用方决定）
-                return Err(format!("读取模型响应失败：{e}"));
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&line[..line.len().saturating_sub(1)]);
-            let line = line.trim_end_matches('\r');
-            let Some(data) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let data = data.trim();
-            if data == "[DONE]" {
-                done = true;
+            Err(e) if acc.started && acc.calls.is_empty() => {
+                let _ = tx.send(Event::Sys {
+                    sid: sid.into(),
+                    text: format!("连接中断，保留已接收内容：{e}"),
+                });
                 break;
             }
-            if data.is_empty() {
+            Err(e) => return Err(format!("读取模型响应失败：{e}")),
+        };
+        total += n;
+        if total > MAX_RESPONSE_BYTES {
+            return Err("模型响应超过 32 MB".into());
+        }
+        // 结束时也处理最后一行。只遍历新字节，不反复从长行起点搜索。
+        for &b in &chunk[..n] {
+            if !matches!(b, b'\r' | b'\n') {
+                if line.len() >= MAX_EVENT_BYTES {
+                    return Err("模型事件超过 2 MB".into());
+                }
+                line.push(b);
                 continue;
             }
-            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if let Some(err) = sse_error(&v) {
-                    if acc.text.is_empty() && acc.calls.is_empty() {
-                        // 还没输出任何内容：交给 request_stream 决定重试还是报错。
-                        acc.stream_error = Some(err);
-                    } else {
-                        // 已经流式输出了一部分：保留内容，只把错误提示给用户。
-                        let _ = tx.send(Event::Sys {
-                            sid: sid.to_string(),
-                            text: err.msg,
-                        });
-                    }
-                    done = true;
-                    break;
+            if !line.is_empty() {
+                if consume_event(&line, tx, sid, acc, &mut finished)? {
+                    break 'stream;
                 }
-                ingest_chunk(&v, tx, sid, acc);
+                line.clear();
             }
         }
-        if done {
+        if n == 0 {
+            if !line.is_empty() {
+                consume_event(&line, tx, sid, acc, &mut finished)?;
+            }
             break;
-        }
-    }
-    // 收尾：处理缓冲区里最后一条没有换行结尾的 data 行
-    if !canceled && acc.stream_error.is_none() {
-        if let Ok(text) = std::str::from_utf8(&buf) {
-            if let Some(data) = text.trim().strip_prefix("data:") {
-                let data = data.trim();
-                if data != "[DONE]" && !data.is_empty() {
-                    if let Ok(v) = serde_json::from_str::<Value>(data) {
-                        if let Some(err) = sse_error(&v) {
-                            if acc.text.is_empty() && acc.calls.is_empty() {
-                                acc.stream_error = Some(err);
-                            } else {
-                                let _ = tx.send(Event::Sys {
-                                    sid: sid.to_string(),
-                                    text: err.msg,
-                                });
-                            }
-                        } else {
-                            ingest_chunk(&v, tx, sid, acc);
-                        }
-                    }
-                }
-            }
         }
     }
     if acc.started {
-        let _ = tx.send(Event::MessageEnd {
-            sid: sid.to_string(),
-        });
+        let _ = tx.send(Event::MessageEnd { sid: sid.into() });
+    }
+    if !canceled && !acc.calls.is_empty() && !finished && acc.stream_error.is_none() {
+        return Err("工具调用中途断开，已停止本轮执行".into());
     }
     Ok(canceled)
+}
+
+fn consume_event(
+    line: &[u8],
+    tx: &Sender<Event>,
+    sid: &str,
+    acc: &mut StreamAcc,
+    finished: &mut bool,
+) -> Result<bool, String> {
+    let Some(data) = line.strip_prefix(b"data:") else {
+        return Ok(false);
+    };
+    let data = std::str::from_utf8(data)
+        .map_err(|_| "模型事件编码无效")?
+        .trim();
+    if data.is_empty() {
+        return Ok(false);
+    }
+    if data == "[DONE]" {
+        *finished = true;
+        return Ok(true);
+    }
+    let v: Value = serde_json::from_str(data).map_err(|_| "模型事件格式无效，已停止本轮")?;
+    if let Some(err) = sse_error(&v) {
+        acc.stream_error = Some(err);
+        return Ok(true);
+    }
+    let choice = &v["choices"][0];
+    if choice["finish_reason"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty())
+    {
+        *finished = true;
+    }
+    ingest_chunk(&v, tx, sid, acc);
+    if !acc.calls.is_empty()
+        && matches!(
+            choice["finish_reason"].as_str(),
+            Some("length" | "content_filter")
+        )
+    {
+        return Err("模型未完成工具调用，已停止本轮执行".into());
+    }
+    Ok(acc.stream_error.is_some())
 }
 
 fn ingest_chunk(v: &Value, tx: &Sender<Event>, sid: &str, acc: &mut StreamAcc) {
@@ -2940,6 +2933,10 @@ fn ingest_chunk(v: &Value, tx: &Sender<Event>, sid: &str, acc: &mut StreamAcc) {
     }
     for (n, item) in tool_items.iter().enumerate() {
         let idx = item["index"].as_u64().map(|x| x as usize).unwrap_or(n);
+        if idx >= MAX_TOOL_CALLS || n >= MAX_TOOL_CALLS {
+            acc.stream_error = Some(StreamErr::fatal("单轮工具调用过多"));
+            return;
+        }
         let call = acc.calls.entry(idx).or_default();
         if let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) {
             call.id = id.to_string();
@@ -2967,6 +2964,10 @@ fn ingest_chunk(v: &Value, tx: &Sender<Event>, sid: &str, acc: &mut StreamAcc) {
             Some(i) => i,
             None => {
                 let i = acc.calls.keys().copied().max().map_or(0, |k| k + 1);
+                if i >= MAX_TOOL_CALLS {
+                    acc.stream_error = Some(StreamErr::fatal("单轮工具调用过多"));
+                    return;
+                }
                 acc.legacy_idx = Some(i);
                 i
             }
@@ -2985,6 +2986,22 @@ fn ingest_chunk(v: &Value, tx: &Sender<Event>, sid: &str, acc: &mut StreamAcc) {
     }
 }
 
+fn collect_calls(calls: BTreeMap<usize, CallAcc>) -> Vec<ToolCall> {
+    calls
+        .into_values()
+        .filter(|c| !c.name.is_empty())
+        .map(|c| ToolCall {
+            id: c.id,
+            name: c.name,
+            args: if c.args.trim().is_empty() {
+                "{}".into()
+            } else {
+                c.args
+            },
+        })
+        .collect()
+}
+
 fn parse_json_response(text: &str, tx: &Sender<Event>, sid: &str) -> Result<AssistantTurn, String> {
     let v: Value = serde_json::from_str(text)
         .map_err(|_| format!("模型响应不是有效 JSON：{}", truncate(text.trim(), 300)))?;
@@ -2996,57 +3013,24 @@ fn parse_json_response(text: &str, tx: &Sender<Event>, sid: &str) -> Result<Assi
         .ok_or_else(|| "模型响应缺少 choices".to_string())?;
     let message = &choice["message"];
     let content = message["content"].as_str().unwrap_or("");
-    // 单次返回也可能带推理内容，先发推理再发正文
-    let reasoning = ["reasoning_content", "reasoning", "thinking"]
-        .iter()
-        .find_map(|k| message[*k].as_str().filter(|s| !s.is_empty()))
-        .unwrap_or("");
-    if !reasoning.is_empty() {
-        let _ = tx.send(Event::MessageBegin {
-            sid: sid.to_string(),
-            role: Role::Assistant,
-        });
-        let _ = tx.send(Event::MessageReasoning {
-            sid: sid.to_string(),
-            text: reasoning.to_string(),
-        });
+    // 与流式结果走同一套工具参数解析，兼容对象、数组和旧 function_call。
+    let mut acc = StreamAcc::default();
+    ingest_chunk(&json!({"choices":[{"delta":message}]}), tx, sid, &mut acc);
+    if let Some(err) = acc.stream_error {
+        return Err(err.msg);
     }
-    if !content.is_empty() {
-        let _ = tx.send(Event::MessageBegin {
-            sid: sid.to_string(),
-            role: Role::Assistant,
-        });
-        let _ = tx.send(Event::MessageDelta {
-            sid: sid.to_string(),
-            text: content.to_string(),
-        });
-        let _ = tx.send(Event::MessageEnd {
-            sid: sid.to_string(),
-        });
+    if !acc.calls.is_empty()
+        && matches!(
+            choice["finish_reason"].as_str(),
+            Some("length" | "content_filter")
+        )
+    {
+        return Err("模型未完成工具调用，已停止本轮执行".into());
     }
-    let calls = message["tool_calls"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| {
-                    let name = c["function"]["name"].as_str()?.to_string();
-                    let args = c["function"]["arguments"]
-                        .as_str()
-                        .map(String::from)
-                        .unwrap_or_else(|| c["function"]["arguments"].to_string());
-                    Some(ToolCall {
-                        id: c["id"].as_str().unwrap_or_default().to_string(),
-                        name,
-                        args: if args.trim().is_empty() {
-                            "{}".into()
-                        } else {
-                            args
-                        },
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    if acc.started {
+        let _ = tx.send(Event::MessageEnd { sid: sid.into() });
+    }
+    let calls = collect_calls(acc.calls);
     let mut usage = TokenUsage::default();
     usage.ingest(&v["usage"]);
     Ok(AssistantTurn {
@@ -3388,7 +3372,7 @@ fn web_fetch(v: &Value) -> ToolOutcome {
         })
         .unwrap_or(true);
     let base_builder = if loopback {
-        reqwest::blocking::Client::builder()
+        reqwest::blocking::Client::builder().no_proxy()
     } else {
         crate::clash::client_for(None)
     };
@@ -3396,12 +3380,29 @@ fn web_fetch(v: &Value) -> ToolOutcome {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .user_agent(format!("{} (web_fetch)", gateway::CLIENT))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let target = attempt.url();
+            if attempt.previous().len() >= 5
+                || !matches!(target.scheme(), "http" | "https")
+                || !target.username().is_empty()
+                || target.password().is_some()
+                || (target.scheme() == "http"
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|u| u.scheme() == "https"))
+            {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
     {
         Ok(c) => c,
         Err(e) => return fail(format!("创建网页请求失败：{e}")),
     };
+    const MAX_WEB_BYTES: usize = 2 * 1024 * 1024;
     let response = match client.get(url.clone()).send() {
         Ok(r) => r,
         Err(e) => return fail(format!("抓取网页失败：{e}")),
@@ -3410,17 +3411,29 @@ fn web_fetch(v: &Value) -> ToolOutcome {
     if !status.is_success() {
         return fail(format!("网页返回 HTTP {}", status.as_u16()));
     }
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_WEB_BYTES as u64)
+    {
+        return fail("网页超过 2 MB，请用浏览器打开或换一个地址".into());
+    }
     let content_type = response
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let bytes = match response.bytes() {
-        Ok(b) => b,
-        Err(e) => return fail(format!("读取网页失败：{e}")),
-    };
-    if bytes.len() > 2 * 1024 * 1024 {
+    let mut bytes = Vec::with_capacity(
+        response
+            .content_length()
+            .unwrap_or(0)
+            .min(MAX_WEB_BYTES as u64) as usize,
+    );
+    let mut limited = response.take((MAX_WEB_BYTES + 1) as u64);
+    if let Err(e) = limited.read_to_end(&mut bytes) {
+        return fail(format!("读取网页失败：{e}"));
+    }
+    if bytes.len() > MAX_WEB_BYTES {
         return fail("网页超过 2 MB，请用浏览器打开或换一个地址".into());
     }
     let body = String::from_utf8_lossy(&bytes);
@@ -5345,11 +5358,15 @@ mod tests {
         let sink: OutputSink = Some(Arc::new(move |c: &str| {
             sink_chunks.lock().unwrap().push(c.to_string());
         }));
-        // 先输出一行，再等一会儿，最后再输出一行：若实现是"跑完才返回"，
-        // 我们仍能收到全部输出；若实现是流式，则至少收到多块。
+        // Windows 默认使用 cmd，不依赖额外的 sleep.exe。
+        let command = if cfg!(windows) {
+            "echo first && powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Milliseconds 500 && echo second"
+        } else {
+            "echo first && sleep 1 && echo second"
+        };
         let out = run_command(
             &json!({
-                "command": "echo first && sleep 1 && echo second",
+                "command": command,
                 "timeout_secs": 20
             }),
             true,
@@ -5626,13 +5643,58 @@ mod tests {
 
     /// 长任务压测：一次性 12,000 个 SSE 事件，验证流式累积不丢字、不误判结束。
     #[test]
+    fn response_boundaries_preserve_utf8_and_end_at_done() {
+        let cancels = Arc::new(Mutex::new(HashSet::new()));
+        let body = format!("{}中🙂", "x".repeat(8191));
+        assert_eq!(
+            read_json_body(body.as_bytes(), "test", &cancels)
+                .unwrap()
+                .unwrap(),
+            body
+        );
+        let (tx, _rx) = mpsc::channel();
+        let mut acc = StreamAcc::default();
+        let data = "data: {\"choices\":[{\"delta\":{\"content\":\"中\"}}]}\r\rdata: [DONE]\r\rdata: {\"choices\":[{\"delta\":{\"content\":\"多余\"}}]}";
+        drive_stream(data.as_bytes(), "test", &cancels, &tx, &mut acc).unwrap();
+        assert_eq!(acc.text, "中");
+        let data = "data: {\"choices\":[{\"delta\":{\"content\":\"尾帧\"}}]}";
+        drive_stream(data.as_bytes(), "test", &cancels, &tx, &mut acc).unwrap();
+        assert_eq!(acc.text, "中尾帧");
+    }
+
+    #[test]
+    fn stream_rejects_partial_tools_and_oversized_events() {
+        let cancels = Arc::new(Mutex::new(HashSet::new()));
+        let (tx, _rx) = mpsc::channel();
+        let mut acc = StreamAcc::default();
+        let data = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"{"}}]}}]}"#;
+        assert!(drive_stream(data.as_bytes(), "test", &cancels, &tx, &mut acc).is_err());
+        let mut acc = StreamAcc::default();
+        assert!(drive_stream(
+            std::io::repeat(b'x').take(MAX_EVENT_BYTES as u64 + 1),
+            "test",
+            &cancels,
+            &tx,
+            &mut acc,
+        )
+        .is_err());
+        let message =
+            json!({"choices":[{"message":{"function_call":{"name":"list_files","arguments":{}}}}]});
+        let turn = parse_json_response(&message.to_string(), &tx, "test").unwrap();
+        assert_eq!(turn.calls[0].name, "list_files");
+    }
+
+    #[test]
     fn long_task_large_sse_stream_stress() {
         use tiny_http::{Header, Response, Server};
         const EVENTS: usize = 12_000;
         let server = Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let handle = std::thread::spawn(move || {
-            let req = server.recv().unwrap();
+            let req = server
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .expect("10 秒内未收到本机测试请求");
             let mut body = String::with_capacity(EVENTS * 64);
             for _ in 0..EVENTS {
                 body.push_str("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n");
@@ -5720,7 +5782,10 @@ mod tests {
         let server = Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let handle = std::thread::spawn(move || {
-            let req = server.recv().unwrap();
+            let req = server
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .expect("10 秒内未收到本机测试请求");
             let html = "<html><head><title>测试页</title><style>.x{color:red}</style></head><body><h1>Hello</h1><script>bad()</script><p>World &amp; more</p></body></html>";
             let header = Header::from_bytes(&b"Content-Type"[..], &b"text/html"[..]).unwrap();
             let _ = req.respond(Response::from_string(html).with_header(header));

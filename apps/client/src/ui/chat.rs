@@ -30,7 +30,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
     } else {
         114.0
     };
-    let bottom_h = model.composer_h.max(base_h).clamp(base_h, 300.0);
+    let bottom_h = model.composer_h.clamp(base_h, COMPOSER_MAX_H);
     egui::TopBottomPanel::bottom("composer_panel")
         .exact_height(bottom_h)
         .resizable(false)
@@ -38,12 +38,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
         .frame(
             egui::Frame::none()
                 .fill(t::WHITE)
-                .inner_margin(egui::Margin {
-                    left: 16.0,
-                    right: 16.0,
-                    top: 2.0,
-                    bottom: 10.0,
-                }),
+                .inner_margin(COMPOSER_PANEL_MARGIN),
         )
         .show(ctx, |ui| {
             let full = ui.available_width();
@@ -59,7 +54,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model) {
             composer(&mut child, model);
             // 量这一帧实际用掉的高度（输入框 + 附件 + 底栏），下一帧据此定面板高度。
             // 只有变化超过 2px 才写入，避免逐像素抖动导致重排。
-            let used = (child.min_rect().bottom() - top) + 2.0 + 10.0;
+            let used = (child.min_rect().bottom() - top) + COMPOSER_PANEL_MARGIN.sum().y;
             if (used - model.composer_h).abs() > 2.0 {
                 model.composer_h = used;
                 ctx.request_repaint();
@@ -582,7 +577,7 @@ fn sys_row(ui: &mut egui::Ui, text: &str) {
         if full.size().x <= avail {
             title.clone()
         } else {
-            super::model_picker::ellipsize_if_needed(&p, &title, &Txt::Label.font(), avail)
+            widgets::ellipsize_tail(&p, &title, &Txt::Label.font(), avail)
         }
     };
     // 单行标题：与感叹号共用 rect 中线，走全站字体轮廓中线（不再手写经验偏移）。
@@ -2121,6 +2116,32 @@ fn bubble_attachments(ui: &egui::Ui, u: &crate::model::UserMsg) -> Vec<AttachChi
 /// 输入框每行高度（pt）。与字号同源，放在这里而不是让 egui 按字体度量算：
 /// 浏览器 textarea 用固定 line-height；固定后换行、光标与滚动位置都不随字体抖动。
 const COMPOSER_LINE_H: f32 = 19.0;
+const COMPOSER_MAX_H: f32 = 300.0;
+const COMPOSER_BAR_H: f32 = 36.0;
+const COMPOSER_BAR_GAP: f32 = 8.0;
+const COMPOSER_PANEL_MARGIN: egui::Margin = egui::Margin {
+    left: 16.0,
+    right: 16.0,
+    top: 2.0,
+    bottom: 10.0,
+};
+const COMPOSER_CARD_MARGIN: egui::Margin = egui::Margin {
+    left: 16.0,
+    right: 14.0,
+    top: 12.0,
+    bottom: 8.0,
+};
+
+// 附件和历史编辑提示按当前帧实测高度扣除，底栏始终保留完整的一行。
+fn composer_input_height(above_input: f32, spacing: f32) -> f32 {
+    let reserved = COMPOSER_PANEL_MARGIN.sum().y
+        + COMPOSER_CARD_MARGIN.sum().y
+        + above_input
+        + spacing
+        + COMPOSER_BAR_GAP
+        + COMPOSER_BAR_H;
+    (COMPOSER_MAX_H - reserved).clamp(COMPOSER_LINE_H + 4.0, 160.0)
+}
 
 fn composer(ui: &mut egui::Ui, model: &mut Model) {
     // ── IME 组合输入追踪 ──
@@ -2162,12 +2183,7 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
             spread: 0.0,
             color: shadow_color,
         })
-        .inner_margin(egui::Margin {
-            left: 16.0,
-            right: 14.0,
-            top: 12.0,
-            bottom: 8.0,
-        })
+        .inner_margin(COMPOSER_CARD_MARGIN)
         .show(ui, |ui| {
             let modal_open = model.modal.is_some();
             // 编辑旧消息：顶部一条浅提示，明确「发送会回退到这条并丢弃之后的内容」
@@ -2311,11 +2327,12 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                 }
                 ui.fonts(|f| f.layout_job(job))
             };
+            let above_input = ui.next_widget_position().y - ui.max_rect().top();
+            let input_h = composer_input_height(above_input, ui.spacing().item_spacing.y);
             let resp = egui::ScrollArea::vertical()
                 .id_source("composer-input-scroll")
-                // 多行时撑到 160 再滚动：128 时写到第 6 行就开始滚，
-                // 光标一动整段文字往上跳，像是「打字时字在往上跑」。
-                .max_height(160.0)
+                .max_height(input_h)
+                .min_scrolled_height(input_h.min(64.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
@@ -2348,16 +2365,20 @@ fn composer(ui: &mut egui::Ui, model: &mut Model) {
                     open_settings_for_input(model);
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(COMPOSER_BAR_GAP);
             composer_bar(ui, model, can_send);
         });
 }
 
-/// 输入卡底栏：左「＋ / 权限」一组，右「模型 / 语音 / 发送」一组。
-/// 两组分别贴边，中间空出来，避免窗口变窄时控件互相挤压。
+const CONTEXT_SIZE: f32 = 28.0;
+const CONTROL_GAP: f32 = 6.0;
+const PICKER_MIN: f32 = 30.0;
+const PICKER_PREFERRED: f32 = 160.0;
+
+/// 输入卡底栏，左侧附件、权限和提示词，右侧上下文、模型和发送。
 fn composer_bar(ui: &mut egui::Ui, model: &mut Model, _can_send: bool) {
     let row_w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(Vec2::new(row_w, 36.0), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(Vec2::new(row_w, COMPOSER_BAR_H), Sense::hover());
     let cy = row.center().y;
     // 发送按钮贴右边缘，先定它的位置，右侧其余控件往左排
     let send_r = Rect::from_center_size(Pos2::new(row.right() - 16.0, cy), Vec2::splat(32.0));
@@ -2412,21 +2433,6 @@ fn composer_bar(ui: &mut egui::Ui, model: &mut Model, _can_send: bool) {
         }
     }
 
-    // 模型选择器 + 上下文仪表，右对齐到发送按钮左侧。
-    // 关键：左右两组都放进同一高度的居中矩形，再各自用 Align::Center 排内部控件。
-    // 之前两组直接吃整行高度，模型选择器与「标准工具」的垂直中心会差 1~2px。
-    let right_limit = send_r.left() - 12.0;
-    let reserved = right_limit - (row.left() + 40.0);
-    if reserved > 200.0 {
-        let mut child = ui.child_ui(
-            centered_band(row.left() + 40.0, right_limit, cy),
-            egui::Layout::right_to_left(egui::Align::Center),
-        );
-        child.spacing_mut().item_spacing.x = 6.0;
-        super::model_picker::model_picker(&mut child, model);
-        context_button(&mut child, model);
-    }
-
     // 左下角：加号（无边框，参考形态就是一枚裸图标）
     // 离左边缘 18px：贴着圆角内壁会显得挤在角上（圆角半径 22）
     let plus_r = Rect::from_center_size(Pos2::new(row.left() + 18.0, cy), Vec2::splat(28.0));
@@ -2455,16 +2461,34 @@ fn composer_bar(ui: &mut egui::Ui, model: &mut Model, _can_send: bool) {
             }
         }
     }
-    // 「允许完全访问」型提示：贴着加号，用主题色的感叹号 + 文字，点开权限弹层
-    let chip_left = plus_r.right() + 8.0;
-    if right_limit - chip_left > 120.0 {
-        let mut child = ui.child_ui(
-            centered_band(chip_left, right_limit, cy),
-            egui::Layout::left_to_right(egui::Align::Center),
-        );
-        access_mode_picker(&mut child, model);
-        prompt_mode_chip(&mut child, model);
+    // 先给上下文和模型入口留位置，左侧实际用掉的宽度才从右侧扣除。
+    let start = plus_r.right() + 8.0;
+    let end = send_r.left() - 12.0;
+    let context_space = CONTEXT_SIZE + 2.0 * CONTROL_GAP;
+    let left_limit = end - context_space - PICKER_MIN;
+    if left_limit < start {
+        return;
     }
+    let mut left = ui.child_ui(
+        centered_band(start, left_limit, cy),
+        egui::Layout::left_to_right(egui::Align::Center),
+    );
+    left.spacing_mut().item_spacing.x = CONTROL_GAP;
+    access_mode_picker(&mut left, model);
+    prompt_mode_chip(&mut left, model);
+
+    let rtl = egui::Layout::right_to_left(egui::Align::Center);
+    let mut picker = ui.child_ui(
+        centered_band(left.min_rect().right() + context_space, end, cy),
+        rtl,
+    );
+    super::model_picker::model_picker(&mut picker, model);
+    let context_end = picker.min_rect().left() - CONTROL_GAP;
+    let mut context = ui.child_ui(
+        centered_band(context_end - CONTEXT_SIZE, context_end, cy),
+        rtl,
+    );
+    context_button(&mut context, model);
 }
 
 /// 底栏控件统一的活动带：高度固定、垂直居中在 `cy` 上。
@@ -2506,7 +2530,7 @@ fn composer_hint(model: &Model) -> &'static str {
         if crate::plugins::ready(&model.model_name) {
             return "可直接发送，或用插件模型开始对话";
         }
-        return "请先在设置中配置网关与 API Key";
+        return "请先在设置中配置API 地址和密钥";
     }
     if s.busy {
         return "正在同步模型…";
@@ -2549,9 +2573,6 @@ fn open_settings_for_input(model: &mut Model) {
 /// 点击即可切换（与模型弹层共用 set_prompt_mode，状态始终一致）。
 /// 窄窗口下自动隐藏，避免挤压右侧发送按钮与模型入口。
 fn prompt_mode_chip(ui: &mut egui::Ui, model: &mut Model) {
-    if ui.available_width() < 340.0 {
-        return;
-    }
     let roleplay = model.settings.prompt_mode == 1;
     let label = model.settings.prompt_label();
     let text = if roleplay { t::GOLD_CHIP_TX } else { t::MUTED };
@@ -2563,6 +2584,10 @@ fn prompt_mode_chip(ui: &mut egui::Ui, model: &mut Model) {
         .size()
         .x;
     let width = (text_w + 20.0).clamp(66.0, 104.0);
+    // 可选标签只用模型入口保留正常宽度后的空间。
+    if ui.available_width() < width + (PICKER_PREFERRED - PICKER_MIN) {
+        return;
+    }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     let p = crate::widgets::clip_at(ui, rect);
     let hover = resp.hovered();
@@ -2594,7 +2619,6 @@ fn prompt_mode_chip(ui: &mut egui::Ui, model: &mut Model) {
     if resp.clicked() {
         model.settings.set_prompt_mode(if roleplay { 0 } else { 1 });
     }
-    ui.add_space(6.0);
 }
 
 /// 访问权限标签的横向骨架（相对标签左边缘的 x）：
@@ -2630,6 +2654,9 @@ fn access_mode_picker(ui: &mut egui::Ui, model: &mut Model) {
         .size()
         .x;
     let width = access_chip_width(text_w);
+    if width > ui.available_width() {
+        return;
+    }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     let popup_id = egui::Id::new("composer-access-mode");
     // 演示钩子 C01_ACCESS_OPEN=1：把权限弹层强制打开，便于截图核对弹层排版。
@@ -2855,7 +2882,7 @@ fn context_button(ui: &mut egui::Ui, model: &mut Model) {
     }
     let now = ui.input(|i| i.time);
     // 与左右其它控件同高，避免 Align::Center 的基准被 30/28 的差异顶偏
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(CONTEXT_SIZE), Sense::click());
     let hovered = resp.hovered();
     if hovered || resp.clicked() {
         model.ctx_popup_last = now;
@@ -3092,6 +3119,26 @@ mod tests {
         // 异常输入不产生 NaN/负号
         assert_eq!(fmt_ctx(f32::NAN), "0");
         assert_eq!(fmt_ctx(-5.0), "0");
+    }
+
+    #[test]
+    fn composer_reserves_toolbar_below_attachments_and_edit_notice() {
+        use super::{
+            composer_input_height, COMPOSER_BAR_GAP, COMPOSER_BAR_H, COMPOSER_CARD_MARGIN,
+            COMPOSER_MAX_H, COMPOSER_PANEL_MARGIN, PENDING_THUMB,
+        };
+        let spacing = 8.0;
+        let above = 24.0 + spacing + 6.0 + PENDING_THUMB + 6.0 + spacing + 6.0;
+        let input = composer_input_height(above, spacing);
+        let height = COMPOSER_PANEL_MARGIN.sum().y
+            + COMPOSER_CARD_MARGIN.sum().y
+            + above
+            + input
+            + spacing
+            + COMPOSER_BAR_GAP
+            + COMPOSER_BAR_H;
+        assert!(height <= COMPOSER_MAX_H);
+        assert_eq!(composer_input_height(0.0, spacing), 160.0);
     }
 
     #[test]

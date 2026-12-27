@@ -388,11 +388,19 @@ impl App {
             let dir = crate::agent::workspace();
             let _ = std::fs::create_dir_all(&dir);
             model.create_workspace("示例项目", &dir);
-            match v.as_str() {
-                "rename" => model.ws_rename = Some(("示例项目".into(), "示例项目".into(), true)),
-                "delete" => model.ws_delete = Some("示例项目".into()),
-                _ => {}
-            }
+            use model::{RowEdit, SidebarItem};
+            let item = SidebarItem::Workspace("示例项目".into());
+            model.sidebar_edit = match v.as_str() {
+                "rename" => Some((
+                    item,
+                    RowEdit::Rename {
+                        draft: "示例项目".into(),
+                        focus: true,
+                    },
+                )),
+                "delete" => Some((item, RowEdit::Delete)),
+                _ => None,
+            };
         }
         // 放在 WS_DEMO 之后：create_workspace 会重置编辑器状态，
         // 之前的顺序会让 CODING01_WORKSPACE_EDITOR 被悄悄关掉。

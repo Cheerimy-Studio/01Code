@@ -1,117 +1,70 @@
-name: Publish release binaries
+name: Release
 on:
   push:
-    tags: ['v*']
+    tags: ['v*-Opensource']
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  binaries:
+  package:
     runs-on: windows-latest
     defaults:
       run:
         working-directory: apps/client
     steps:
       - uses: actions/checkout@v4
+      - name: Check version and edition
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF -cne "refs/tags/v$version-Opensource") { throw "Unexpected release tag" }
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/client
-      - name: Check tag matches Cargo package version
-        shell: bash
-        run: |
-          package_version=$(cargo metadata --no-deps --format-version 1 | python -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["version"])')
-          tag_version="${GITHUB_REF_NAME#v}"
-          tag_version="${tag_version#V}"
-          allowed="$package_version"
-          if [[ "$package_version" == *.0 ]]; then allowed="$allowed ${package_version%.0}"; fi
-          case " $allowed " in
-            *" $tag_version "*) ;;
-            *) echo "Tag $GITHUB_REF_NAME does not match package version $package_version" >&2; exit 1 ;;
-          esac
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo build --locked --release
-      - name: Prepare updater asset
-        shell: bash
-        run: cp "target/release/coding01.exe" "coding01-windows-x86_64.exe"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coding01-windows-x86_64.exe
-          path: apps/client/coding01-windows-x86_64.exe
-          if-no-files-found: error
-  # 完整发布包：exe + fai/，官方插件/技能在应用内按需下载。
-  # 与上面的单文件二进制并行产出，一起挂到同一个 Release 上。
-  package-windows:
-    needs: binaries
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: apps/client
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/client
-      - name: Ensure NSIS is available
+      - run: cargo build --release --locked
+      - name: Package and check the archive
         shell: pwsh
         run: |
-          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
-          if (-not $makensis) {
-            foreach ($cand in @("C:\Program Files (x86)\NSIS\makensis.exe", "C:\Program Files\NSIS\makensis.exe")) {
-              if (Test-Path $cand) { $makensis = Get-Item $cand; break }
-            }
-          }
-          if (-not $makensis) {
-            $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
-            $dir = Join-Path $env:RUNNER_TEMP "nsis"
-            Invoke-WebRequest -Uri "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.10/nsis-3.10.zip" -OutFile $zip
-            Expand-Archive -Path $zip -DestinationPath $dir -Force
-            $exe = Get-ChildItem -Path $dir -Filter makensis.exe -Recurse | Select-Object -First 1
-            if (-not $exe) { throw "makensis.exe not found in NSIS archive" }
-            Add-Content -Path $env:GITHUB_PATH -Value $exe.Directory.FullName
-          }
-      - name: Build package and NSIS installer
-        shell: pwsh
-        run: ./scripts/package.ps1
-      - name: Verify package contents
-        shell: pwsh
-        run: |
-          $pkg = Get-ChildItem dist -Directory | Select-Object -First 1
-          if (-not (Test-Path (Join-Path $pkg "fai/FreeAIControl.exe"))) { throw "fai/ missing" }
-          # Official plugins/skills live in GitHub repo folders and are installed in-app.
-          if (Test-Path (Join-Path $pkg "plugins")) { throw "plugins/ must not be bundled" }
-          if (Test-Path (Join-Path $pkg "skills")) { throw "skills/ must not be bundled" }
+          ./scripts/package.ps1 -SkipBuild
+          Copy-Item target/release/coding01.exe dist/coding01-windows-x86_64.exe
+          $zip = Get-ChildItem dist -Filter "*.zip" -File
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $names = $archive.Entries.FullName -replace '\\','/'
+            if ('coding01.exe' -notin $names -or 'fai/FreeAIControl.exe' -notin $names) { throw "Missing runtime" }
+            if ($names -match '^(data|workspace|plugins|skills)/|\.yml$') { throw "Unexpected runtime data" }
+          } finally { $archive.Dispose() }
       - uses: actions/upload-artifact@v4
         with:
-          name: 01Code-windows-x86_64-package
+          name: 01Code-Opensource
           path: |
             apps/client/dist/*.zip
-            apps/client/dist/01Code-Setup-*.exe
+            apps/client/dist/*.exe
           if-no-files-found: error
   release:
-    # 必须等 package-windows：完整发布包（zip / NSIS Setup.exe）与单文件二进制一起挂到 Release。
-    # 只等 binaries 会让 release 先于 zip 产出，导致 Release 里只有裸二进制。
-    needs: [binaries, package-windows]
-    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch'
+    needs: package
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: release-assets
-          merge-multiple: true
-      - name: Publish release
+          name: 01Code-Opensource
+          path: dist
+      - name: Publish a new open-source release only
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_TITLE: 01Code 1.0.0
-          GH_NOTES_FILE: docs/RELEASE_NOTES.md
-        shell: bash
         run: |
-          gh release create "$RELEASE_TAG" release-assets/* --verify-tag --notes-file "$GH_NOTES_FILE" --title "$RELEASE_TITLE"
+          cd dist
+          sha256sum *.zip *.exe > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" *.zip *.exe SHA256SUMS.txt --verify-tag --latest=false --notes-file ../docs/RELEASE_NOTES.md --title "01Code $GITHUB_REF_NAME"

@@ -150,6 +150,18 @@ pub struct Session {
 /// 侧栏里它不提供重命名/删除/改目录，其余分组才有。
 pub const DEFAULT_WORKSPACE: &str = "默认工作区";
 
+/// 侧栏同一时刻只允许一行处于编辑态。区分工作区名和会话 ID，即便两者恰好相同。
+#[derive(Hash, PartialEq, Eq)]
+pub enum SidebarItem {
+    Workspace(String),
+    Session(String),
+}
+
+pub enum RowEdit {
+    Rename { draft: String, focus: bool },
+    Delete,
+}
+
 pub struct Model {
     pub history_dirty: bool,
     pub sessions: Vec<Session>,
@@ -185,6 +197,10 @@ pub struct Model {
     pub open_model_picker: bool,
     /// 模型/思考强度弹层当前是否打开（用于动画和点击外部关闭）
     pub model_picker_open: bool,
+    /// 一级调整思考强度，二级搜索并切换模型。临时筛选不写入配置。
+    pub model_list_open: bool,
+    pub model_picker_cursor: usize,
+    pub model_picker_query: String,
     pub search: String,
     /// 真实网关模式使用独立会话连接
     pub gateway_mode: bool,
@@ -196,14 +212,9 @@ pub struct Model {
     pub workspace_focus: bool,
     /// 新建工作区时选中的工作目录（必须存在；创建后写入配置并成为 Agent 根目录）
     pub workspace_dir_draft: Option<std::path::PathBuf>,
-    /// 正在重命名的工作区：(原名, 输入草稿, 是否请求焦点)
-    pub ws_rename: Option<(String, String, bool)>,
-    /// 正在重命名的会话：(sessid, 输入草稿, 是否请求焦点)
-    pub rename_session: Option<(String, String, bool)>,
+    pub sidebar_edit: Option<(SidebarItem, RowEdit)>,
     /// 正在编辑的旧消息：(第几条 user 消息, 原草稿)
     pub edit_turn: Option<(usize, String)>,
-    /// 等待二次确认删除的工作区名
-    pub ws_delete: Option<String>,
     /// 最近一次完成的执行用时(秒)
     pub last_elapsed: Option<u64>,
     /// 最近一次结束回合的完整汇总（时长 / Token / 缓存命中 / 推理速度）
@@ -279,6 +290,9 @@ impl Model {
             focus_input: false,
             open_model_picker: false,
             model_picker_open: false,
+            model_list_open: false,
+            model_picker_cursor: 0,
+            model_picker_query: String::new(),
             search: String::new(),
             gateway_mode: !seed_demo,
             show_search: false,
@@ -286,10 +300,8 @@ impl Model {
             workspace_input: String::new(),
             workspace_focus: false,
             workspace_dir_draft: None,
-            ws_rename: None,
-            rename_session: None,
+            sidebar_edit: None,
             edit_turn: None,
-            ws_delete: None,
             last_elapsed: None,
             last_turn: None,
             page: Page::Chat,
@@ -1191,23 +1203,8 @@ impl Model {
                 self.plugin_auth = crate::plugins::needs_auth(&self.model_name, &text);
             }
             Event::AuthExpired => {
-                self.settings.clear_auth();
-                self.settings.busy = false;
-                self.settings.syncing_models = false;
-                self.settings.status = "登录已失效，请重新配置 API Key".into();
-                self.turn_busy.clear();
-                self.streaming = false;
-                self.running = 0;
-                self.modal = Some(Modal::Settings);
-                if self.active_sid.is_empty() {
-                    self.new_task();
-                }
-                let sid = self.active_sid.clone();
-                self.finish_tools(&sid);
-                self.transcripts
-                    .entry(sid)
-                    .or_default()
-                    .push(Item::Sys("登录已失效，请重新登录".into()));
+                // 对话中的旧请求可能晚于换 Key 或切换网关返回。只由当前网关的模型同步确认失效。
+                self.settings.sync_models();
                 self.touch_busy();
             }
         }

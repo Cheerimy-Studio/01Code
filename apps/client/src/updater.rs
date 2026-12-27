@@ -1,4 +1,4 @@
-//! 官方更新：国内版从 Gitee、国际版从 GitHub 检查最新版，下载单文件二进制、原地替换并重启。
+//! 同发行版更新：国内版从 Gitee、国际版从 GitHub 检查最新版，下载单文件二进制、原地替换并重启。
 //!
 //! 只替换程序本体；`data/`（配置、账户、历史、记忆）、`plugins/`、`skills/`、
 //! `fai/`、`clash/` 全部原样保留，因此更新后不会损坏已有数据或已安装的插件。
@@ -11,7 +11,10 @@ use std::time::Duration;
 pub const REPO: &str = "Cheerimy-Studio/01Code";
 pub const GITEE_OWNER: &str = "cheerimy-studio";
 pub const GITEE_REPO: &str = "01Code";
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-Opensource");
+const EDITION: &str = "Opensource";
+const BINARY_MARKER: &[u8] = b"01Code:edition=Opensource:";
+const EXE: &str = "coding01-windows-x86_64.exe";
 const UA: &str = "01Code-updater";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,9 +55,9 @@ impl Channel {
 
     pub fn api_url(self) -> String {
         match self {
-            Self::Global => format!("https://api.github.com/repos/{REPO}/releases/latest"),
+            Self::Global => format!("https://api.github.com/repos/{REPO}/releases"),
             Self::China => {
-                format!("https://gitee.com/api/v5/repos/{GITEE_OWNER}/{GITEE_REPO}/releases/latest")
+                format!("https://gitee.com/api/v5/repos/{GITEE_OWNER}/{GITEE_REPO}/releases")
             }
         }
     }
@@ -67,10 +70,7 @@ pub struct Release {
     pub asset_name: String,
     pub url: String,
     pub size: u64,
-}
-
-fn api_url_for(channel: Channel) -> String {
-    channel.api_url()
+    digest: Option<String>,
 }
 
 fn client() -> Result<reqwest::blocking::Client, String> {
@@ -86,7 +86,7 @@ fn client() -> Result<reqwest::blocking::Client, String> {
 pub fn version_gt(a: &str, b: &str) -> bool {
     let nums = |s: &str| -> Vec<u64> {
         s.trim()
-            .trim_start_matches('v')
+            .trim_start_matches(['v', 'V'])
             .split(|c: char| !c.is_ascii_digit() && c != '.')
             .next()
             .unwrap_or("")
@@ -109,39 +109,91 @@ pub fn version_gt(a: &str, b: &str) -> bool {
 
 /// 从 Release assets 里挑当前平台的可执行文件（纯函数，便于测试）。
 pub fn asset_for_os(assets: &[Value]) -> Option<(String, String, u64)> {
-    let wanted = ["coding01-windows-x86_64.exe", "windows-x86_64.exe"];
+    assets.iter().find_map(|a| {
+        if a["name"].as_str() != Some(EXE) {
+            return None;
+        }
+        let url = a["browser_download_url"]
+            .as_str()
+            .or_else(|| a["download_url"].as_str())?;
+        if !url.starts_with("https://") {
+            return None;
+        }
+        Some((EXE.into(), url.into(), a["size"].as_u64().unwrap_or(0)))
+    })
+}
 
-    for name in wanted {
-        if let Some(a) = assets.iter().find(|a| a["name"].as_str() == Some(name)) {
-            let url = a["browser_download_url"]
-                .as_str()
-                .or_else(|| a["download_url"].as_str())
-                .unwrap_or("");
-            if !url.is_empty() {
-                return Some((
-                    name.to_string(),
-                    url.to_string(),
-                    a["size"].as_u64().unwrap_or(0),
-                ));
+/// 只接受精确的三段式稳定版本。按数字比较，不能依赖发布时间或列表顺序。
+fn release_number(tag: &str) -> Option<[u64; 3]> {
+    let tag = tag.strip_prefix(['v', 'V'])?;
+    let version = tag.strip_suffix(EDITION)?.strip_suffix('-')?;
+    let mut parts = version.split('.');
+    let mut result = [0; 3];
+    for part in &mut result {
+        let s = parts.next()?;
+        if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+            return None;
+        }
+        *part = s.parse().ok()?;
+    }
+    parts.next().is_none().then_some(result)
+}
+
+fn latest_in_page(page: &[Value]) -> Option<([u64; 3], &Value)> {
+    page.iter()
+        .filter_map(|item| {
+            if item
+                .get("draft")
+                .is_some_and(|v| v.as_bool() != Some(false))
+                || item
+                    .get("prerelease")
+                    .is_some_and(|v| v.as_bool() != Some(false))
+            {
+                return None;
             }
+            Some((release_number(item["tag_name"].as_str()?)?, item))
+        })
+        .max_by_key(|(number, _)| *number)
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn filters_editions_and_sorts_numerically() {
+        let other = if EDITION == "Official" {
+            "Opensource"
+        } else {
+            "Official"
+        };
+        let items = json!([
+          {"tag_name":format!("v99.0.0-{other}")},
+          {"tag_name":format!("v2.10.2-{EDITION}")},
+          {"tag_name":format!("v3.0.0-{EDITION}"),"prerelease":true},
+          {"tag_name":format!("v3.0.0-{EDITION}"),"draft":true},
+          {"tag_name":format!("V2.9.9-{EDITION}")},
+          {"tag_name":"v9.0.0"}
+        ]);
+        assert_eq!(
+            latest_in_page(items.as_array().unwrap()).unwrap().0,
+            [2, 10, 2]
+        );
+        assert!(latest_in_page(&[json!({"tag_name":format!("v3.0.0-{other}")})]).is_none());
+        for bad in [
+            "v1..3",
+            "1.2.3",
+            "vv1.2.3",
+            "v1.2.3-rc",
+            "v1.2",
+            "v1.2.3.4",
+            "v1.2.03",
+            "v+1.2.3",
+        ] {
+            assert_eq!(release_number(&format!("{bad}-{EDITION}")), None);
         }
     }
-    // 兜底：名字里带平台关键词的其它命名（自定义 Release 也能更新）。
-    let key = "windows";
-    assets
-        .iter()
-        .find(|a| {
-            let n = a["name"].as_str().unwrap_or("").to_ascii_lowercase();
-            n.contains(key) && (n.ends_with(".exe") || n.ends_with(".bin"))
-        })
-        .and_then(|a| {
-            let name = a["name"].as_str()?.to_string();
-            let url = a["browser_download_url"]
-                .as_str()
-                .or_else(|| a["download_url"].as_str())?
-                .to_string();
-            Some((name, url, a["size"].as_u64().unwrap_or(0)))
-        })
 }
 
 fn fetch_json(url: &str, channel: Channel) -> Result<Value, String> {
@@ -158,32 +210,33 @@ fn fetch_json(url: &str, channel: Channel) -> Result<Value, String> {
     resp.json().map_err(|e| format!("更新信息解析失败：{e}"))
 }
 
-/// 拉取最新 Release 信息；Gitee 暂无 `/releases/latest` 时回退到 Release 列表。
+/// 国内与国际源只决定下载站点。发行版在编译时固定。
 fn fetch_release(channel: Channel) -> Result<Value, String> {
-    let latest = fetch_json(&api_url_for(channel), channel);
-    match latest {
-        Ok(v) => Ok(v),
-        Err(e) if channel == Channel::China && e.contains("HTTP 404") => {
-            let list = fetch_json(
-                &format!("https://gitee.com/api/v5/repos/{GITEE_OWNER}/{GITEE_REPO}/releases"),
-                channel,
-            )?;
-            list.as_array()
-                .and_then(|arr| arr.first().cloned())
-                .ok_or_else(|| "国内源暂无正式发行版，请稍后再试".to_string())
+    let mut best = None;
+    let mut highest = None;
+    for page in 1..=10 {
+        let v = fetch_json(
+            &format!("{}?per_page=100&page={page}", channel.api_url()),
+            channel,
+        )?;
+        let items = v.as_array().ok_or("更新源没有返回发行列表")?;
+        if let Some((number, item)) = latest_in_page(items) {
+            if Some(number) > highest {
+                highest = Some(number);
+                best = Some(item.clone());
+            }
         }
-        Err(e) => Err(e),
+        if items.len() < 100 {
+            break;
+        }
     }
+    best.ok_or_else(|| format!("{} 暂无 {EDITION} 正式版", channel.source_label()))
 }
 
-/// 拉取最新 Release 信息；不下载文件。
 pub fn check_for(channel: Channel) -> Result<Release, String> {
     let v = fetch_release(channel)?;
-    let tag = v["tag_name"].as_str().unwrap_or("").trim();
-    let version = tag.trim_start_matches('v').to_string();
-    if version.is_empty() {
-        return Err("Release 缺少版本号".into());
-    }
+    let tag = v["tag_name"].as_str().ok_or("缺少版本标签")?;
+    let version = tag[1..].to_string();
     let assets = v["assets"]
         .as_array()
         .map(Vec::as_slice)
@@ -194,6 +247,11 @@ pub fn check_for(channel: Channel) -> Result<Release, String> {
     Ok(Release {
         version,
         notes: v["body"].as_str().unwrap_or("").chars().take(600).collect(),
+        digest: assets
+            .iter()
+            .find(|a| a["name"] == asset_name)
+            .and_then(|a| a["digest"].as_str())
+            .map(str::to_owned),
         asset_name,
         url,
         size,
@@ -235,12 +293,29 @@ fn swap_binary(exe: &Path, temp: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_binary(bytes: &[u8], digest: Option<&str>) -> bool {
+    use sha2::{Digest, Sha256};
+    let marker = std::hint::black_box(BINARY_MARKER);
+    bytes.windows(marker.len()).any(|w| w == marker)
+        && digest.is_none_or(|value| format!("sha256:{:x}", Sha256::digest(bytes)) == value)
+}
+
 /// 下载并替换程序本体，随后启动新版本。失败时自动回滚到旧可执行文件。
 pub fn download_and_install(rel: &Release) -> Result<(), String> {
+    if release_number(&format!("v{}", rel.version)).is_none()
+        || !version_gt(&rel.version, CURRENT_VERSION)
+        || rel.asset_name != EXE
+    {
+        return Err("不允许跨发行版更新或回退版本".into());
+    }
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    if rel.size > LIMIT {
+        return Err("更新包超过 128 MB".into());
+    }
     let dir = updates_dir()?;
     let temp = dir.join(format!("download-{}", rel.asset_name));
     {
-        let mut resp = client()?
+        let resp = client()?
             .get(&rel.url)
             .header("Accept", "application/octet-stream")
             .send()
@@ -250,18 +325,24 @@ pub fn download_and_install(rel: &Release) -> Result<(), String> {
         }
         let mut file =
             std::fs::File::create(&temp).map_err(|e| format!("无法写入更新文件：{e}"))?;
-        resp.copy_to(&mut file)
+        std::io::copy(&mut std::io::Read::take(resp, LIMIT + 1), &mut file)
             .map_err(|e| format!("下载更新失败：{e}"))?;
-        let _ = file.flush();
+        file.flush().map_err(|e| format!("写入更新文件失败：{e}"))?;
     }
     let downloaded = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
-    if downloaded == 0 || (rel.size > 0 && downloaded < rel.size / 2) {
+    if downloaded > LIMIT || downloaded == 0 || (rel.size > 0 && downloaded != rel.size) {
         let _ = std::fs::remove_file(&temp);
         return Err("更新文件不完整，已取消安装".into());
     }
     if !is_windows_pe(&temp) {
         let _ = std::fs::remove_file(&temp);
         return Err("下载内容不是可执行程序，已取消安装".into());
+    }
+
+    let bytes = std::fs::read(&temp).map_err(|e| format!("无法读取更新文件：{e}"))?;
+    if !valid_binary(&bytes, rel.digest.as_deref()) {
+        let _ = std::fs::remove_file(&temp);
+        return Err("更新文件的发行版或 SHA-256 校验失败".into());
     }
 
     let exe = std::env::current_exe().map_err(|e| format!("无法定位程序文件：{e}"))?;
@@ -355,6 +436,20 @@ mod tests {
             "{\"ptero\":{}}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_wrong_assets_and_mismatched_payloads() {
+        assert!(asset_for_os(&[
+            json!({"name":"other-windows.exe","browser_download_url":"https://x/file"})
+        ])
+        .is_none());
+        assert!(
+            asset_for_os(&[json!({"name":EXE,"browser_download_url":"http://x/file"})]).is_none()
+        );
+        assert!(!valid_binary(b"MZ-other", None));
+        assert!(valid_binary(BINARY_MARKER, None));
+        assert!(!valid_binary(BINARY_MARKER, Some("sha256:invalid")));
     }
 
     #[test]

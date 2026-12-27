@@ -1234,7 +1234,7 @@ mod tests {
 
     #[test]
     fn route_falls_through_without_prefix() {
-        // 官方网关模型 `auto/xxx` 不能被误判成插件
+        // 自定义 API 服务模型 `auto/xxx` 不能被误判成插件
         assert!(route("auto/deepseek-flash").unwrap().is_none());
         assert!(route("deepseek-chat").unwrap().is_none());
         assert!(route("nope/model").unwrap().is_none());
